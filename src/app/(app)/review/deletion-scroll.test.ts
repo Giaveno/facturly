@@ -6,7 +6,7 @@ import type { ReviewInvoiceRow } from "@/lib/review/read-model";
 vi.mock("next/navigation",()=>({useRouter:()=>({refresh:vi.fn()})}));
 import ReviewWorkbench from "./review-workbench";
 const row:ReviewInvoiceRow={recipientMode:"identified",recipientModeSource:"legacy_migration",taxRate:21,issuerCondition:"ri",rowId:"00000000-0000-4000-8000-000000000000",status:"PENDING",cuit:null,cuitSource:null,fields:{name:"Real payer",amount:100,date:"2026-10-28"},confidence:{},manualFields:[],issuerCuit:"20123456786",ptoVta:1,clientId:"client",razonSocial:"Actual issuer",blocked:false,failed:false,error:null,invoiceId:"invoice",invoiceStatus:"PENDING",flagged:true};
-const render=(overrides:Partial<ReviewInvoiceRow>={})=>renderToStaticMarkup(createElement(ReviewWorkbench,{rows:[{...row,...overrides}],environment:"homologacion"}));
+const render=(overrides:Partial<ReviewInvoiceRow>={})=>renderToStaticMarkup(createElement(ReviewWorkbench,{rows:[{...row,...overrides}],environment:"homologacion",selectedRowId:row.rowId}));
 describe("receipt deletion and queue markup (not browser checks)",()=>{
  it.each([{status:"PENDING"},{status:"FAILED",failed:true},{invoiceStatus:"REJECTED"}])("allows deletion independently of editability %j",overrides=>{expect(render(overrides)).toContain('>Eliminar definitivamente</button>');expect(render(overrides)).not.toMatch(/disabled=""[^>]*>Eliminar definitivamente/);});
  it.each(["APPROVED","EMITTING","EMITTED","EMIT_ERROR","EMIT_FAILED"])("disables deletion for fiscal state %s",invoiceStatus=>{expect(render({invoiceStatus})).toMatch(/disabled=""[^>]*>Eliminar definitivamente/);});

@@ -13,13 +13,13 @@ const companies = [
   { id: "preview-second", razonSocial: "Servicios del Sur", cuit: "30710145764", ptoVta: 1, condicionIva: "monotributista", delegationEnabled: false },
   { id: "preview-third", razonSocial: "Empresa con una razón social extensa para revisar el diseño", cuit: "30710145764", ptoVta: 2, condicionIva: "exento", delegationEnabled: true },
 ];
-const reviewRows = Array.from({ length: 7 }, (_, index) => ({
+const reviewRows = Array.from({ length: 10 }, (_, index) => ({
   rowId: `preview-row-${index}`, clientId: companies[0].id, razonSocial: companies[0].razonSocial,
   issuerCuit: companies[0].cuit, ptoVta: 3, recipientMode: "identified", recipientModeSource: "manual",
   issuerCondition: "ri", taxRate: 21, status: "CONFIDENT", invoiceId: `preview-invoice-${index}`,
-  invoiceStatus: index === 1 ? "REVIEWED" : "PENDING", cuit: "30710145764", cuitSource: "manual",
+  invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","APPROVED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED"][index], cuit: "30710145764", cuitSource: "manual",
   fields: { name: `Destinatario de prueba ${index + 1}`, date: "2026-10-28", amount: 18450000 },
-  confidence: {}, manualFields: [], blocked: false, failed: false, error: null, flagged: false,
+  confidence: {}, manualFields: [], blocked: false, failed: index === 7, error: null, flagged: false,
 }));
 const mocks = new Map([
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
@@ -28,7 +28,7 @@ const mocks = new Map([
   ["@/lib/credentials/service", "export const getCredentialInfo = async () => null;"],
   ["@/lib/review/read-model", `export const listReviewInvoices = async () => ${JSON.stringify(reviewRows)};`],
   ["@/lib/emission/environment", 'export const resolveArcaEnvironment = () => "homologacion";'],
-  ["@/lib/invoices/read-model", "export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1;"],
+  ["@/lib/invoices/read-model", 'export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => ({ "preview-approved": "preview-row-3" });'],
   ["@/lib/invoices/reconciliation", "export const listReservedAttempts = async () => [];"],
   ["next/navigation", "export const usePathname = () => window.location.pathname; export const useRouter = () => ({ refresh() {} });"],
   ["next/link", 'import React from "react"; export default function Link({ children, prefetch, ...props }) { return React.createElement("a", props, children); }'],
@@ -38,6 +38,7 @@ const server = await createServer({
   configFile: false,
   root,
   envDir: output,
+  cacheDir: path.join(output, "vite"),
   publicDir: false,
   logLevel: "error",
   resolve: { alias: { "@": path.join(root, "src") } },
@@ -73,6 +74,7 @@ try {
   const writes = [];
   let uploadResponse = 200;
   let lastUpload = "";
+  const actionResponses = new Map();
   page.on("pageerror", error => browserErrors.push(error.message));
   await page.route("**/*", async route => {
     const request = route.request();
@@ -93,6 +95,8 @@ try {
       lastUpload = request.postDataBuffer()?.toString("utf8") ?? "";
       return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : { error: "Error sintético de carga" } });
     }
+    const action=actionResponses.get(`${request.method()} ${url.pathname}`);
+    if (action) return route.fulfill(action);
     return route.fulfill({ status: 409, json: { error: "No action is executed by the isolated visual check" } });
   });
 
@@ -171,7 +175,9 @@ try {
   assert.equal(await page.getByRole("button", { name: "Aprobar", exact: true }).isDisabled(), true);
   await page.getByRole("button", { name: "Editar datos", exact: true }).click();
   await page.getByLabel("Nombre o razón social", { exact: true }).fill("Borrador visual sintético");
-  await page.getByRole("button", { name: /Destinatario de prueba 2/ }).click();
+  await page.getByRole("button", { name: /Destinatario de prueba 3/ }).click();
+  await page.getByRole("button", { name: "Revisados", exact: true }).click();
+  await page.getByRole("button", { name: "Por revisar", exact: true }).click();
   await page.getByRole("button", { name: /Destinatario de prueba 1/ }).click();
   assert.equal(await page.getByLabel("Nombre o razón social", { exact: true }).inputValue(), "Borrador visual sintético");
   page.once("dialog", async dialog => { assert.ok(dialog.message().includes("Descartar")); await dialog.accept(); });
@@ -181,15 +187,64 @@ try {
   await page.getByRole("button", { name: "Eliminar definitivamente", exact: true }).click();
   assert.ok(confirmation.includes("Esta acción es irreversible") && confirmation.includes("¿Desea continuar?"));
   assert.equal(writes.filter(write => write.method === "DELETE").length, 0);
+  await page.getByRole("button", { name: "Revisados", exact: true }).click();
   await page.getByRole("button", { name: /Destinatario de prueba 2/ }).click();
   await page.getByRole("button", { name: "Aprobar", exact: true }).click();
   await page.getByRole("dialog", { name: "Aprobar para emisión" }).waitFor();
   await page.getByRole("dialog").getByRole("button", { name: "Cancelar", exact: true }).click();
   assert.equal(writes.some(write => write.path.endsWith("/approve")), false);
   assert.equal(writes.filter(write => write.path !== "/api/upload").length, 0);
+  for (const [view, name] of [["Historial", "Destinatario de prueba 4"], ["Rechazados", "Destinatario de prueba 5"], ["Procesando", "Destinatario de prueba 6"], ["Con problemas", "Destinatario de prueba 7"]]) {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(name) }).click();
+    assert.equal(await page.getByRole("button", { name: "Editar datos", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Aprobar", exact: true }).count(), 0);
+  }
+  await expect(page.getByText(/Primero hay que conciliarlo/)).toBeVisible();
+  await page.getByRole("button", { name: "Por revisar", exact: true }).click();
+  await page.getByRole("button", { name: /Destinatario de prueba 1/ }).click();
+  await page.getByRole("button", { name: "Editar datos", exact: true }).click();
+  await page.getByLabel("Nombre o razón social", { exact: true }).fill("Corrección sintética");
+  await page.getByRole("button", { name: "Guardar correcciones", exact: true }).click();
+  await expect(page.getByText("No action is executed by the isolated visual check", { exact: true })).toBeVisible();
+  assert.equal(await page.getByLabel("Nombre o razón social", { exact: true }).inputValue(), "Corrección sintética");
+  actionResponses.set("POST /api/rows/preview-row-0/corrections", { status: 200, json: {} });
+  await page.getByRole("button", { name: "Guardar correcciones", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Editar datos", exact: true })).toBeVisible();
+  await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 1");
+  assert.equal(await page.getByRole("button", { name: "Aprobar", exact: true }).isDisabled(), true);
+  await page.getByRole("button", { name: "Confirmar revisión", exact: true }).click();
+  await expect(page.getByText("No action is executed by the isolated visual check", { exact: true })).toBeVisible();
+  assert.equal(await page.locator(".queue-item").count(), 2);
+  actionResponses.set("POST /api/invoices/preview-invoice-0/review", { status: 200, json: {} });
+  await page.getByRole("button", { name: "Confirmar revisión", exact: true }).click();
+  await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 3");
+  assert.equal(writes.some(write => write.path.endsWith("/approve")), false);
+  page.once("dialog", dialog => dialog.accept("Rechazo sintético"));
+  actionResponses.set("POST /api/invoices/preview-invoice-2/reject", { status: 200, json: {} });
+  await page.getByRole("button", { name: "Rechazar", exact: true }).click();
+  await expect(page.getByText("No hay comprobantes para este filtro.")).toBeVisible();
+  await page.getByRole("button", { name: "Rechazados", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Destinatario de prueba 3/ })).toBeVisible();
+  await page.getByRole("button", { name: "Revisados", exact: true }).click();
+  await page.getByRole("button", { name: /Destinatario de prueba 9/ }).click();
+  actionResponses.set("POST /api/invoices/preview-invoice-8/approve", { status: 200, json: {} });
+  await page.getByRole("button", { name: "Aprobar", exact: true }).click();
+  await page.getByRole("button", { name: "Confirmar aprobación", exact: true }).click();
+  await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 10");
+  assert.equal(writes.filter(write => write.path.endsWith("/approve")).length, 1);
+  actionResponses.set("DELETE /api/rows/preview-row-9", { status: 200, json: {cleanup:"complete"} });
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Eliminar definitivamente", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Destinatario de prueba 10/ })).toHaveCount(0);
+  await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 1");
+  assert.equal(writes.filter(write => write.method === "DELETE").length, 1);
+  await page.goto("http://127.0.0.1:4179/invoices");
+  await expect(page.getByRole("link", { name: "Ver ticket original", exact: true })).toHaveAttribute("href", "/review?ticket=preview-row-3");
   assert.equal(externalRequests.length, 0);
   assert.deepEqual(browserErrors, []);
-  console.log("PASS review draft retention, separate approval, readable deletion dialog, cancellation and zero fiscal writes");
+  console.log("PASS queue classification, fiscal locks, failed-action retention, save without approval, review/reject/approve advancement, deletion navigation and original-ticket link");
+  console.log("PASS review draft retention, separate approval, readable deletion dialog, cancellation and zero live fiscal writes");
   console.log(`PASS isolated browser checks; screenshots: ${output}`);
 } finally {
   await browser?.close();

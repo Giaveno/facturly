@@ -5,6 +5,7 @@ import {
   auditLog,
   batches,
   clients,
+  comprobantes,
   invoices,
   ocrRows,
   photos,
@@ -29,6 +30,7 @@ describe("listReviewInvoices — materializes invoices for the review page", () 
   });
 
   beforeEach(async () => {
+    await db.delete(comprobantes);
     await db.delete(auditLog);
     await db.delete(invoices);
     await db.delete(ocrRows);
@@ -58,6 +60,18 @@ describe("listReviewInvoices — materializes invoices for the review page", () 
       .returning();
     return row!.id;
   }
+
+  it.each([["aprobado","EMITTED"],["incierto","EMIT_ERROR"],["rechazado","EMIT_FAILED"],["pendiente","EMITTING"]] as const)("projects canonical %s into %s without mutating approval or original data",async(estado,expected)=>{
+    const rowId=await seedRow("CONFIDENT","30710145764");
+    const [initial]=await listReviewInvoices(db);
+    await db.update(invoices).set({status:"APPROVED"}).where(eq(invoices.id,initial!.invoiceId));
+    const {reviewIdempotencyKey}=await import("@/lib/emission/review-emission-service");
+    await db.insert(comprobantes).values({empresaId:clientId,ambiente:"homologacion",emisorCuit:"20123456786",emisorCondicionIva:"ri",cbteTipo:1,ptoVta:1,docTipo:99,docNro:"0",condicionIvaReceptor:5,fecha:"2026-09-22",importeNetoCentavos:100000,importeIvaCentavos:21000,importeExentoCentavos:0,importeTributosCentavos:0,importeTotalCentavos:121000,idempotencyKey:reviewIdempotencyKey(initial!.invoiceId),estado,cbteNro:1,caeVto:"2026-10-02",cae:estado==="aprobado"?"70000000000001":null});
+    const before={invoices:await db.select().from(invoices),rows:await db.select().from(ocrRows),photos:await db.select().from(photos),audits:await db.select().from(auditLog)};
+    const [result]=await listReviewInvoices(db);
+    expect(result).toMatchObject({rowId,invoiceId:initial!.invoiceId,invoiceStatus:expected,fields:initial!.fields});
+    expect({invoices:await db.select().from(invoices),rows:await db.select().from(ocrRows),photos:await db.select().from(photos),audits:await db.select().from(auditLog)}).toEqual(before);
+  });
 
   it("materializes an invoice per row and exposes invoiceId + invoiceStatus", async () => {
     const rowId = await seedRow("CONFIDENT", "30710145764");

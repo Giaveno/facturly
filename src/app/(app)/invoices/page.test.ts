@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("@/lib/db/client", () => ({ getDb: () => ({}) }));
-vi.mock("@/lib/invoices/read-model", () => ({ listIssuedInvoices: vi.fn(async () => []), countApprovedComprobantes: vi.fn(async () => 2) }));
+vi.mock("@/lib/invoices/read-model", () => ({ listIssuedInvoices: vi.fn(async () => []), countApprovedComprobantes: vi.fn(async () => 2), listComprobanteTickets: vi.fn(async () => ({})) }));
 vi.mock("@/lib/invoices/reconciliation", () => ({ listReservedAttempts: async () => [] }));
 vi.mock("./reserved-attempts", () => ({ ReservedAttempts: () => null }));
 vi.mock("./comprobantes-list", () => ({ default: () => null }));
@@ -9,9 +9,11 @@ import Page from "./page";
 import { countApprovedComprobantes, listIssuedInvoices } from "@/lib/invoices/read-model";
 describe("invoices approved count", () => {
   it("separates legacy records as historical read-only, never as new fiscal state", async () => {
-    vi.mocked(listIssuedInvoices).mockResolvedValueOnce([{ invoiceId: "old", status: "EMITTED", razonSocial: "Histórico", cbteTipo: 11, cbteNro: 3, cae: "123", importeTotalCentavos: 100 }] as never);
+    vi.mocked(listIssuedInvoices).mockResolvedValueOnce([{ invoiceId: "old", rowId: "original", status: "EMITTED", razonSocial: "Histórico", cbteTipo: 11, cbteNro: 3, cae: "123", importeTotalCentavos: 100 }] as never);
     const html = renderToStaticMarkup(await Page());
     expect(html).toContain("Históricos, solo lectura");
+    expect(html).toContain('/review?ticket=original');
+    expect(html).toContain('Ver ticket original');
     expect(html).not.toContain("EMITTED");
     expect(html).toContain("No se importan ni se reenvían a ARCA");
   });

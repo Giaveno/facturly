@@ -5,12 +5,13 @@ import {
   auditLog,
   batches,
   clients,
+  comprobantes,
   invoices,
   issuedInvoices,
   ocrRows,
   photos,
 } from "@/lib/db/schema";
-import { listIssuedInvoices, loadIssuedInvoicePdfInput } from "./read-model";
+import { listComprobanteTickets, listIssuedInvoices, loadIssuedInvoicePdfInput } from "./read-model";
 import type { Db } from "@/lib/db/types";
 import { createInvoiceConsultation, loadReservedInvoice, listReservedAttempts } from "./reconciliation";
 import { generateSelfSignedCert } from "@/test-support/pkcs7";
@@ -45,6 +46,7 @@ describe("invoices read-model", () => {
   });
 
   beforeEach(async () => {
+    await db.delete(comprobantes);
     await db.delete(auditLog);
     await db.delete(issuedInvoices);
     await db.delete(invoices);
@@ -110,6 +112,22 @@ describe("invoices read-model", () => {
     });
     return inv!.id;
   }
+
+  it("resolves modern original tickets only through the existing company-scoped review relationship", async () => {
+    const invoiceId=await seedIssued({cae:"70000000000001"});
+    const [legacy]=await listIssuedInvoices(db);
+    expect(legacy!.rowId).toBeTruthy();
+    const common={empresaId:clientId,ambiente:"homologacion",emisorCuit:"20123456789",emisorCondicionIva:"ri",cbteTipo:1,ptoVta:1,docTipo:99,docNro:"0",condicionIvaReceptor:5,fecha:"2026-09-22",importeNetoCentavos:100000,importeIvaCentavos:21000,importeExentoCentavos:0,importeTributosCentavos:0,importeTotalCentavos:121000,estado:"aprobado",cae:"70000000000001",caeVto:"2026-10-02",cbteNro:1};
+    const { reviewIdempotencyKey }=await import("@/lib/emission/review-emission-service");
+    const [linked]=await db.insert(comprobantes).values({...common,ambiente:"homologacion",emisorCondicionIva:"ri",estado:"aprobado",idempotencyKey:reviewIdempotencyKey(invoiceId)}).returning();
+    const [unlinked]=await db.insert(comprobantes).values({...common,ambiente:"homologacion",emisorCondicionIva:"ri",estado:"aprobado",cbteNro:2,idempotencyKey:"manual-entry"}).returning();
+    const [other]=await db.insert(clients).values({cuit:"30710145764",razonSocial:"Other",ptoVta:1,condicionIva:"ri"}).returning();
+    const [mismatched]=await db.insert(comprobantes).values({...common,empresaId:other!.id,ambiente:"homologacion",emisorCondicionIva:"ri",estado:"aprobado",cbteNro:3,idempotencyKey:reviewIdempotencyKey(invoiceId)}).returning();
+    const tickets=await listComprobanteTickets(db);
+    expect(tickets).toEqual({[linked!.id]:legacy!.rowId});
+    expect(tickets[unlinked!.id]).toBeUndefined();expect(tickets[mismatched!.id]).toBeUndefined();
+    expect(await listIssuedInvoices(db)).toEqual([legacy]);
+  });
 
   it("lists an emitted invoice with status, client, type, number, CAE, amount", async () => {
     await seedIssued({ cae: "70000000000001" });

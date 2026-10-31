@@ -12,6 +12,7 @@ import type { CondicionIVA } from "@/domain/policy";
 import { materializeInvoice, ReviewRowNotFoundError } from "./workflow";
 import type { OcrFields } from "@/ports/ocr-provider";
 import type { Db } from "@/lib/db/types";
+import { listComprobanteOrigins } from "@/lib/invoices/read-model";
 
 export interface ReviewRow {
   rowId: string;
@@ -113,5 +114,10 @@ export async function listReviewInvoices(db: Db): Promise<ReviewInvoiceRow[]> {
       flagged: r.recipientMode === "identified" && (!r.cuit || !isValidCuit(r.cuit)),
     });
   }
-  return out;
+  const results=new Map((await listComprobanteOrigins(db)).map(result=>[result.invoiceId,result.estado]));
+  const statuses: Record<string,string>={aprobado:"EMITTED",incierto:"EMIT_ERROR",rechazado:"EMIT_FAILED",pendiente:"EMITTING"};
+  return out.map(row=>{
+    const result=results.get(row.invoiceId);
+    return result && row.invoiceStatus!=="EMITTED" ? {...row,invoiceStatus:statuses[result]??row.invoiceStatus} : row;
+  });
 }

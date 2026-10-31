@@ -15,16 +15,32 @@ import type { ComprobantePdfInput, InvoicePdfInput } from "@/pdf/render";
 import type { ComprobanteItem } from "@/domain/comprobantes";
 import type { CbteTipo } from "@/domain/policy";
 import type { Db } from "@/lib/db/types";
+import { reviewIdempotencyKey } from "@/lib/emission/review-emission-service";
 
 /** One row of the Invoices page. */
 export interface IssuedInvoiceRow {
   invoiceId: string;
+  rowId: string;
   status: string;
   razonSocial: string;
   cbteTipo: number | null;
   cbteNro: number | null;
   cae: string | null;
   importeTotalCentavos: number | null;
+}
+
+export async function listComprobanteOrigins(db: Db) {
+  const tickets=await db.select({invoiceId:invoices.id,rowId:invoices.ocrRowId,clientId:invoices.clientId}).from(invoices);
+  const origins=new Map(tickets.map(ticket=>[reviewIdempotencyKey(ticket.invoiceId),ticket]));
+  const results=await db.select({id:comprobantes.id,empresaId:comprobantes.empresaId,idempotencyKey:comprobantes.idempotencyKey,estado:comprobantes.estado}).from(comprobantes);
+  return results.flatMap(result=>{
+    const ticket=origins.get(result.idempotencyKey);
+    return ticket && ticket.clientId===result.empresaId ? [{...result,...ticket}] : [];
+  });
+}
+
+export async function listComprobanteTickets(db: Db): Promise<Record<string,string>> {
+  return Object.fromEntries((await listComprobanteOrigins(db)).map(origin=>[origin.id,origin.rowId]));
 }
 
 /** Modern issuance list count: pending, rejected and uncertain are not issued. */
@@ -43,6 +59,7 @@ export async function listIssuedInvoices(db: Db): Promise<IssuedInvoiceRow[]> {
   return db
     .select({
       invoiceId: invoices.id,
+      rowId: invoices.ocrRowId,
       status: invoices.status,
       razonSocial: clients.razonSocial,
       cbteTipo: invoices.cbteTipo,
