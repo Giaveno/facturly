@@ -5,7 +5,7 @@
  */
 
 import { eq } from "drizzle-orm";
-import { auditLog, batches, clients, ocrRows, photos, type CuitSource } from "@/lib/db/schema";
+import { auditLog, batches, clients, invoices, ocrRows, photos, type CuitSource } from "@/lib/db/schema";
 import { isValidCuit } from "@/domain/cuit";
 import type { RecipientMode } from "@/domain/receipt";
 import type { CondicionIVA } from "@/domain/policy";
@@ -16,6 +16,8 @@ import { listComprobanteOrigins } from "@/lib/invoices/read-model";
 
 export interface ReviewRow {
   rowId: string;
+  batchId?: string;
+  batchName?: string;
   status: string;
   cuit: string | null;
   /** Where `cuit` came from: OCR, the registry read side, or a manual entry. */
@@ -59,10 +61,12 @@ export interface ReviewInvoiceRow extends ReviewRow {
  * The flag is a presentation hint; emission enforcement lives in
  * `@/domain/emission`.
  */
-export async function listReviewRows(db: Db): Promise<ReviewRow[]> {
+export async function listReviewRows(db: Db, batchId?: string): Promise<ReviewRow[]> {
   const rows = await db
     .select({
       rowId: ocrRows.id,
+      batchId: batches.id,
+      batchName: batches.name,
       status: ocrRows.status,
       cuit: ocrRows.cuit,
       cuitSource: ocrRows.cuitSource,
@@ -82,6 +86,7 @@ export async function listReviewRows(db: Db): Promise<ReviewRow[]> {
     .innerJoin(photos, eq(ocrRows.photoId, photos.id))
     .innerJoin(batches, eq(photos.batchId, batches.id))
     .innerJoin(clients, eq(batches.clientId, clients.id))
+    .where(batchId ? eq(batches.id, batchId) : undefined)
     .orderBy(ocrRows.createdAt);
 
   const corrections = await db.select({rowId:auditLog.rowId,payload:auditLog.payload}).from(auditLog).where(eq(auditLog.action,"row.corrected"));
@@ -97,12 +102,18 @@ export async function listReviewRows(db: Db): Promise<ReviewRow[]> {
 }
 
 /** Materializes missing invoices without confirming review or rewinding fiscal state. */
-export async function listReviewInvoices(db: Db): Promise<ReviewInvoiceRow[]> {
-  const rows = await listReviewRows(db);
+export async function listReviewInvoices(db: Db, batchId?: string, materialize = true): Promise<ReviewInvoiceRow[]> {
+  const rows = await listReviewRows(db, batchId);
   const out: ReviewInvoiceRow[] = [];
   for (const r of rows) {
-    let invoice: Awaited<ReturnType<typeof materializeInvoice>>;
-    try { invoice = await materializeInvoice(db, r.rowId); }
+    let invoice: { id: string; status: string };
+    try {
+      if (materialize) invoice = await materializeInvoice(db, r.rowId);
+      else {
+        const [existing] = await db.select({ id: invoices.id, status: invoices.status }).from(invoices).where(eq(invoices.ocrRowId, r.rowId));
+        invoice = existing ?? { id: "", status: "PENDING" };
+      }
+    }
     catch (error) {
       if (error instanceof ReviewRowNotFoundError) continue; // Deleted after initial fetch.
       throw error;

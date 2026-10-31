@@ -15,7 +15,7 @@ describe("workspace navigation", () => {
   });
   it("preserves every real destination and the current page", () => {
     const html = renderToStaticMarkup(createElement(AppNavigation));
-    for (const href of ["/", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"]) {
+    for (const href of ["/", "/batches", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"]) {
       expect(html).toContain(`href="${href}"`);
     }
     expect(html).toMatch(/<a(?=[^>]*href="\/review")(?=[^>]*aria-current="page")[^>]*>/);

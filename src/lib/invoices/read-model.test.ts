@@ -11,7 +11,7 @@ import {
   ocrRows,
   photos,
 } from "@/lib/db/schema";
-import { listComprobanteTickets, listIssuedInvoices, loadIssuedInvoicePdfInput } from "./read-model";
+import { listComprobanteBatches, listComprobanteTickets, listIssuedInvoices, loadIssuedInvoicePdfInput } from "./read-model";
 import type { Db } from "@/lib/db/types";
 import { createInvoiceConsultation, loadReservedInvoice, listReservedAttempts } from "./reconciliation";
 import { generateSelfSignedCert } from "@/test-support/pkcs7";
@@ -117,6 +117,8 @@ describe("invoices read-model", () => {
     const invoiceId=await seedIssued({cae:"70000000000001"});
     const [legacy]=await listIssuedInvoices(db);
     expect(legacy!.rowId).toBeTruthy();
+    expect(legacy!.batchId).toBeTruthy();
+    expect(legacy!.batchName).toMatch(/^Lote /);
     const common={empresaId:clientId,ambiente:"homologacion",emisorCuit:"20123456789",emisorCondicionIva:"ri",cbteTipo:1,ptoVta:1,docTipo:99,docNro:"0",condicionIvaReceptor:5,fecha:"2026-09-22",importeNetoCentavos:100000,importeIvaCentavos:21000,importeExentoCentavos:0,importeTributosCentavos:0,importeTotalCentavos:121000,estado:"aprobado",cae:"70000000000001",caeVto:"2026-10-02",cbteNro:1};
     const { reviewIdempotencyKey }=await import("@/lib/emission/review-emission-service");
     const [linked]=await db.insert(comprobantes).values({...common,ambiente:"homologacion",emisorCondicionIva:"ri",estado:"aprobado",idempotencyKey:reviewIdempotencyKey(invoiceId)}).returning();
@@ -125,6 +127,7 @@ describe("invoices read-model", () => {
     const [mismatched]=await db.insert(comprobantes).values({...common,empresaId:other!.id,ambiente:"homologacion",emisorCondicionIva:"ri",estado:"aprobado",cbteNro:3,idempotencyKey:reviewIdempotencyKey(invoiceId)}).returning();
     const tickets=await listComprobanteTickets(db);
     expect(tickets).toEqual({[linked!.id]:legacy!.rowId});
+    expect(await listComprobanteBatches(db)).toEqual({ [linked!.id]: { id: legacy!.batchId, name: legacy!.batchName } });
     expect(tickets[unlinked!.id]).toBeUndefined();expect(tickets[mismatched!.id]).toBeUndefined();
     expect(await listIssuedInvoices(db)).toEqual([legacy]);
   });

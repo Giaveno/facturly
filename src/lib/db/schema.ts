@@ -167,6 +167,8 @@ export const payers = pgTable(
 /** A group of photos uploaded for one client (no auto-attribution). */
 export const batches = pgTable("batches", {
   id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull().default(sql`'Lote ' || to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')`),
+  closedAt: timestamp("closed_at"),
   clientId: uuid("client_id")
     .notNull()
     .references(() => clients.id),

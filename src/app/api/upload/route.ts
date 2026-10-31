@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDb } from "@/lib/db/client";
 import { classifyDbError } from "@/lib/db/errors";
+import { BatchError, validateBatchName } from "@/lib/batches/batches";
 import { queueUpload } from "@/lib/pipeline/ingest";
 import { inngest } from "@/lib/inngest/client";
 import { LocalReceiptStorage } from "@/adapters/storage/local-receipt-storage";
@@ -85,6 +86,21 @@ export async function POST(req: Request): Promise<Response> {
       return errorJson(400, "clientId must be a valid UUID", correlationId);
     }
     const clientId = rawClientId.trim();
+    const rawBatchId = form.get("batchId");
+    const rawBatchName = form.get("batchName");
+    if (rawBatchId !== null && (typeof rawBatchId !== "string" || !isUuid(rawBatchId))) {
+      return errorJson(400, "batchId must be a valid UUID", correlationId);
+    }
+    if (rawBatchName !== null && typeof rawBatchName !== "string") {
+      return errorJson(400, "Invalid batch name", correlationId);
+    }
+    if (rawBatchId !== null && rawBatchName !== null) {
+      return errorJson(400, "Cannot name an existing batch during upload", correlationId);
+    }
+    const selection = {
+      batchId: typeof rawBatchId === "string" ? rawBatchId : undefined,
+      name: typeof rawBatchName === "string" ? validateBatchName(rawBatchName) : undefined,
+    };
 
     const files: File[] = [];
     for (const value of form.values()) {
@@ -109,7 +125,7 @@ export async function POST(req: Request): Promise<Response> {
         await storage.put(item.storageKey, item.image, type);
         stored.push(item.storageKey);
       }
-      result = await queueUpload(clientId, guarded.images, { db });
+      result = await queueUpload(clientId, guarded.images, { db }, selection);
     } catch (error) {
       await Promise.all(stored.map((key) => storage.delete(key)));
       throw error;
@@ -125,6 +141,7 @@ export async function POST(req: Request): Promise<Response> {
 
     return NextResponse.json(result, { status: 201 });
   } catch (err) {
+    if (err instanceof BatchError) return errorJson(err.status, err.message, correlationId);
     const status = classifyDbError(err);
     console.error(`[upload] ${correlationId} failed (${errorCategory(err)})`);
     const message =

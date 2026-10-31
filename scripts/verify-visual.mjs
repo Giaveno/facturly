@@ -14,21 +14,27 @@ const companies = [
   { id: "preview-third", razonSocial: "Empresa con una razón social extensa para revisar el diseño", cuit: "30710145764", ptoVta: 2, condicionIva: "exento", delegationEnabled: true },
 ];
 const reviewRows = Array.from({ length: 10 }, (_, index) => ({
-  rowId: `preview-row-${index}`, clientId: companies[0].id, razonSocial: companies[0].razonSocial,
+  batchId: "preview-batch", batchName: "Lote visual", rowId: `preview-row-${index}`, clientId: companies[0].id, razonSocial: companies[0].razonSocial,
   issuerCuit: companies[0].cuit, ptoVta: 3, recipientMode: "identified", recipientModeSource: "manual",
   issuerCondition: "ri", taxRate: 21, status: "CONFIDENT", invoiceId: `preview-invoice-${index}`,
   invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","APPROVED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED"][index], cuit: "30710145764", cuitSource: "manual",
   fields: { name: `Destinatario de prueba ${index + 1}`, date: "2026-10-28", amount: 18450000 },
   confidence: {}, manualFields: [], blocked: false, failed: index === 7, error: null, flagged: false,
 }));
+const batchFixtures = [
+  { id: "preview-batch", name: "Lote visual", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-28T12:00:00Z", closedAt: null, closed: false, ticketCount: 10, counts: { pending: 2, reviewed: 3, processing: 1, problems: 2, rejected: 1, history: 1 } },
+  { id: "preview-complete", name: "Lote terminado", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-27T12:00:00Z", closedAt: null, closed: false, ticketCount: 1, counts: { pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 1, history: 0 } },
+];
 const mocks = new Map([
+  ["@/lib/upload/guard", 'export const isUuid = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);'],
+  ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)};`],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
   ["@/lib/db/client", "export const getDb = () => ({});"],
   ["@/lib/clients/clients", `export const listClients = async () => ${JSON.stringify(companies)};`],
   ["@/lib/credentials/service", "export const getCredentialInfo = async () => null;"],
   ["@/lib/review/read-model", `export const listReviewInvoices = async () => ${JSON.stringify(reviewRows)};`],
   ["@/lib/emission/environment", 'export const resolveArcaEnvironment = () => "homologacion";'],
-  ["@/lib/invoices/read-model", 'export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => ({ "preview-approved": "preview-row-3" });'],
+  ["@/lib/invoices/read-model", 'export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => ({ "preview-approved": "preview-row-3" }); export const listComprobanteBatches = async () => ({ "preview-approved": { id: "preview-batch", name: "Lote visual" } });'],
   ["@/lib/invoices/reconciliation", "export const listReservedAttempts = async () => [];"],
   ["next/navigation", "export const usePathname = () => window.location.pathname; export const useRouter = () => ({ refresh() {} });"],
   ["next/link", 'import React from "react"; export default function Link({ children, prefetch, ...props }) { return React.createElement("a", props, children); }'],
@@ -53,6 +59,12 @@ const server = await createServer({
       return exact ? `\0visual:${exact}` : null;
     },
     load(id) { return id.startsWith("\0visual:") ? mocks.get(id.slice(8)) : null; },
+    transform(code, id) {
+      if (id.replaceAll(String.fromCharCode(92), "/").endsWith("/scripts/visual-fixture.tsx")) {
+        return code.replace('import Home from', 'import BatchesPage from "../src/app/(app)/batches/page";\nimport Home from').replace('"/": Home,', '"/": Home, "/batches": BatchesPage,');
+      }
+      return null;
+    },
     configureServer(vite) {
       vite.middlewares.use(async (request, response, next) => {
         if (!request.headers.accept?.includes("text/html")) return next();
@@ -75,7 +87,7 @@ try {
   let uploadResponse = 200;
   let lastUpload = "";
   const actionResponses = new Map();
-  page.on("pageerror", error => browserErrors.push(error.message));
+  page.on("pageerror", error => { browserErrors.push(error.message); console.error(`Browser error: ${error.message}`); });
   await page.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -102,7 +114,7 @@ try {
 
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 1000 });
-    for (const route of ["/", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login"]) {
+    for (const route of ["/", "/batches", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login"]) {
       await page.goto(`http://127.0.0.1:4179${route}`);
       await page.locator("h1").waitFor();
       if (route === "/invoices") await page.getByText("Anular / Nota de crédito").waitFor();
@@ -170,6 +182,25 @@ try {
   assert.equal(await issuer.inputValue(), companies[0].id);
   console.log("PASS file selection, removal, drag/drop, multipart contract, rejected upload retention and success reset");
 
+  await page.getByLabel("Destino de la carga").selectOption("append");
+  await page.locator('select[name="batchId"]').selectOption("preview-batch");
+  await input.setInputFiles({ name: "synthetic-append.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic append") });
+  await submit.click();
+  await page.getByRole("status").filter({ hasText: "Se registraron 1 comprobante(s)" }).waitFor();
+  assert.ok(lastUpload.includes('name="batchId"') && lastUpload.includes("preview-batch"));
+  assert.equal(lastUpload.includes('name="batchName"'), false);
+  await page.goto("http://127.0.0.1:4179/batches");
+  await expect(page.getByRole("link", { name: "Revisar lote" }).first()).toHaveAttribute("href", "/review?batch=preview-batch");
+  await expect(page.getByRole("button", { name: "Cerrar lote", exact: true }).first()).toBeDisabled();
+  page.once("dialog", dialog => dialog.accept("Nombre visual"));
+  actionResponses.set("POST /api/batches", { status: 200, json: { ok: true } });
+  await page.getByRole("button", { name: "Renombrar", exact: true }).first().click();
+  await expect(page.getByRole("status")).toHaveText("Nombre actualizado.");
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Cerrar lote", exact: true }).last().click();
+  await expect(page.getByRole("status")).toContainText("Lote cerrado");
+  console.log("PASS append multipart, scoped batch links, incomplete close guard, rename and non-destructive close interactions");
+
   await page.goto("http://127.0.0.1:4179/review");
   await page.getByRole("button", { name: "Editar datos", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Aprobar", exact: true }).isDisabled(), true);
@@ -193,7 +224,7 @@ try {
   await page.getByRole("dialog", { name: "Aprobar para emisión" }).waitFor();
   await page.getByRole("dialog").getByRole("button", { name: "Cancelar", exact: true }).click();
   assert.equal(writes.some(write => write.path.endsWith("/approve")), false);
-  assert.equal(writes.filter(write => write.path !== "/api/upload").length, 0);
+  assert.equal(writes.filter(write => !["/api/upload", "/api/batches"].includes(write.path)).length, 0);
   for (const [view, name] of [["Historial", "Destinatario de prueba 4"], ["Rechazados", "Destinatario de prueba 5"], ["Procesando", "Destinatario de prueba 6"], ["Con problemas", "Destinatario de prueba 7"]]) {
     await page.getByRole("button", { name: view, exact: true }).click();
     await page.getByRole("button", { name: new RegExp(name) }).click();

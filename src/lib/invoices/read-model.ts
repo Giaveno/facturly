@@ -10,7 +10,7 @@
  */
 
 import { and, count, eq, isNotNull } from "drizzle-orm";
-import { clients, comprobantes, invoices, issuedInvoices } from "@/lib/db/schema";
+import { batches, photos, ocrRows, clients, comprobantes, invoices, issuedInvoices } from "@/lib/db/schema";
 import type { ComprobantePdfInput, InvoicePdfInput } from "@/pdf/render";
 import type { ComprobanteItem } from "@/domain/comprobantes";
 import type { CbteTipo } from "@/domain/policy";
@@ -21,6 +21,8 @@ import { reviewIdempotencyKey } from "@/lib/emission/review-emission-service";
 export interface IssuedInvoiceRow {
   invoiceId: string;
   rowId: string;
+  batchId: string;
+  batchName: string;
   status: string;
   razonSocial: string;
   cbteTipo: number | null;
@@ -30,13 +32,20 @@ export interface IssuedInvoiceRow {
 }
 
 export async function listComprobanteOrigins(db: Db) {
-  const tickets=await db.select({invoiceId:invoices.id,rowId:invoices.ocrRowId,clientId:invoices.clientId}).from(invoices);
+  const tickets = await db.select({ invoiceId: invoices.id, rowId: invoices.ocrRowId, clientId: invoices.clientId, batchId: batches.id, batchName: batches.name }).from(invoices)
+    .innerJoin(ocrRows, eq(invoices.ocrRowId, ocrRows.id))
+    .innerJoin(photos, eq(ocrRows.photoId, photos.id))
+    .innerJoin(batches, and(eq(photos.batchId, batches.id), eq(invoices.clientId, batches.clientId)));
   const origins=new Map(tickets.map(ticket=>[reviewIdempotencyKey(ticket.invoiceId),ticket]));
   const results=await db.select({id:comprobantes.id,empresaId:comprobantes.empresaId,idempotencyKey:comprobantes.idempotencyKey,estado:comprobantes.estado}).from(comprobantes);
   return results.flatMap(result=>{
     const ticket=origins.get(result.idempotencyKey);
     return ticket && ticket.clientId===result.empresaId ? [{...result,...ticket}] : [];
   });
+}
+
+export async function listComprobanteBatches(db: Db): Promise<Record<string, { id: string; name: string }>> {
+  return Object.fromEntries((await listComprobanteOrigins(db)).map(origin => [origin.id, { id: origin.batchId, name: origin.batchName }]));
 }
 
 export async function listComprobanteTickets(db: Db): Promise<Record<string,string>> {
@@ -60,6 +69,8 @@ export async function listIssuedInvoices(db: Db): Promise<IssuedInvoiceRow[]> {
     .select({
       invoiceId: invoices.id,
       rowId: invoices.ocrRowId,
+      batchId: batches.id,
+      batchName: batches.name,
       status: invoices.status,
       razonSocial: clients.razonSocial,
       cbteTipo: invoices.cbteTipo,
@@ -70,6 +81,9 @@ export async function listIssuedInvoices(db: Db): Promise<IssuedInvoiceRow[]> {
     .from(issuedInvoices)
     .innerJoin(invoices, eq(issuedInvoices.invoiceId, invoices.id))
     .innerJoin(clients, eq(invoices.clientId, clients.id))
+    .innerJoin(ocrRows, eq(invoices.ocrRowId, ocrRows.id))
+    .innerJoin(photos, eq(ocrRows.photoId, photos.id))
+    .innerJoin(batches, eq(photos.batchId, batches.id))
     .where(isNotNull(issuedInvoices.cae))
     .orderBy(issuedInvoices.createdAt);
 }

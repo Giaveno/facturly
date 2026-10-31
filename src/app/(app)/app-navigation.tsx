@@ -8,6 +8,7 @@ import LogoutButton from "./logout-button";
 
 const links = [
   { href: "/", label: "Cargar comprobantes", icon: Upload },
+  { href: "/batches", label: "Lotes", icon: FileText },
   { href: "/review", label: "Revisión", icon: FileCheck2 },
   { href: "/invoices", label: "Facturas", icon: FileText },
   { href: "/emission", label: "Emitir comprobante", icon: FilePlus2 },

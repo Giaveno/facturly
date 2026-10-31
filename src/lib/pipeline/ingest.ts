@@ -7,7 +7,8 @@
  * confidence policy shared by both paths.
  */
 
-import { batches, ocrRows, photos } from "@/lib/db/schema";
+import { selectUploadBatch, type BatchSelection } from "@/lib/batches/batches";
+import { ocrRows, photos } from "@/lib/db/schema";
 import { resolveRowCuit } from "@/lib/ocr/resolve-cuit";
 import { writeAudit } from "@/lib/audit/audit";
 import {
@@ -62,12 +63,12 @@ export async function processUpload(
   clientId: string,
   images: UploadImage[],
   deps: { db: Db; ocr: OcrProvider },
+  selection: BatchSelection = {},
 ): Promise<ProcessUploadResult> {
   const { db, ocr } = deps;
 
   return db.transaction(async (tx) => {
-    const [batch] = await tx.insert(batches).values({ clientId }).returning();
-    if (!batch) throw new Error("processUpload: failed to create batch");
+    const batch = await selectUploadBatch(tx, clientId, selection);
 
     const rows: ProcessUploadResult["rows"] = [];
     for (const { storageKey, image } of images) {
@@ -127,12 +128,12 @@ export async function queueUpload(
   clientId: string,
   images: UploadImage[],
   deps: { db: Db },
+  selection: BatchSelection = {},
 ): Promise<ProcessUploadResult> {
   const { db } = deps;
 
   return db.transaction(async (tx) => {
-    const [batch] = await tx.insert(batches).values({ clientId }).returning();
-    if (!batch) throw new Error("queueUpload: failed to create batch");
+    const batch = await selectUploadBatch(tx, clientId, selection);
 
     const rows: ProcessUploadResult["rows"] = [];
     for (const { storageKey } of images) {

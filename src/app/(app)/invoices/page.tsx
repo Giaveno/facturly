@@ -3,7 +3,7 @@ import Link from "next/link";
 import { listReservedAttempts } from "@/lib/invoices/reconciliation";
 import { ReservedAttempts } from "./reserved-attempts";
 import { getDb } from "@/lib/db/client";
-import { countApprovedComprobantes, listIssuedInvoices, listComprobanteTickets } from "@/lib/invoices/read-model";
+import { countApprovedComprobantes, listIssuedInvoices, listComprobanteTickets, listComprobanteBatches } from "@/lib/invoices/read-model";
 import { formatCentavos } from "@/domain/money";
 import ComprobantesList from "./comprobantes-list";
 
@@ -21,11 +21,12 @@ export default async function InvoicesPage() {
   const approvedCount = await countApprovedComprobantes(db);
   const attempts = await listReservedAttempts(db);
   const originalTickets = await listComprobanteTickets(db);
+  const originalBatches = await listComprobanteBatches(db);
 
   return (
     <main className="page-content">
       <div className="page-heading"><div><p className="eyebrow">Comprobantes emitidos</p><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount} comprobantes aprobados</span></div>
-      <ComprobantesList originalTickets={originalTickets} />
+      <ComprobantesList originalTickets={originalTickets} originalBatches={originalBatches} />
       {approvedCount === 0 && rows.length === 0 ? (
         <div className="empty-state"><strong>Todavía no hay facturas emitidas.</strong><p>Las facturas aparecerán acá una vez que se hayan emitido.</p><Link href="/review">Ir a revisión</Link></div>
       ) : rows.length > 0 ? (
@@ -34,7 +35,7 @@ export default async function InvoicesPage() {
             <tr>
               <th>Empresa emisora</th><th>Tipo</th><th>Número</th>
               <th>CAE</th>
-              <th className="numeric">Importe</th><th>Estado</th><th>PDF</th><th>Ticket</th>
+              <th className="numeric">Importe</th><th>Estado</th><th>PDF</th><th>Ticket</th><th>Lote</th>
             </tr>
           </thead>
           <tbody>
@@ -60,6 +61,7 @@ export default async function InvoicesPage() {
                   )}
                 </td>
                 <td><Link href={`/review?ticket=${encodeURIComponent(r.rowId)}`}>Ver ticket original</Link></td>
+                <td><Link href={`/review?batch=${encodeURIComponent(r.batchId)}`}>{r.batchName}</Link></td>
               </tr>
             ))}
           </tbody>

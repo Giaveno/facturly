@@ -16,6 +16,14 @@ describe("receipt upload presentation", () => {
     expect(html).toContain("Nada se emite sin tu aprobación");
   });
 
+  it("offers named batch creation and append selection", () => {
+    const html = renderToStaticMarkup(createElement(UploadForm, { clients: [client], batches: [{ id: "batch-1", clientId: client.id, name: "April", closed: false }] }));
+    expect(html).toContain("Crear un lote");
+    expect(html).toContain("Agregar archivos a uno abierto");
+    expect(html).toContain('name="batchName"');
+    expect(html).toContain('maxLength="100"');
+  });
+
   it("preserves the empty-company block and the OCR privacy warning", () => {
     const html = renderToStaticMarkup(createElement(UploadForm, { clients: [] }));
     expect(html).toContain('href="/clients"');
