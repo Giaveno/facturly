@@ -4,16 +4,10 @@ export function nextReviewTicket(visible: ReviewInvoiceRow[], targetId: string):
  const index=visible.findIndex(item=>item.rowId===targetId);
  return visible[index+1]?.rowId??visible.find(item=>item.rowId!==targetId)?.rowId??"";
 }
-export type ReviewQueue = "pending" | "reviewed" | "processing" | "problems" | "rejected" | "history";
+import { classifyReviewState, type ReviewQueue } from "@/lib/review/queue";
+export type { ReviewQueue } from "@/lib/review/queue";
 export function reviewQueue(row: ReviewInvoiceRow): ReviewQueue {
- if (row.invoiceStatus === "EMITTED") return "history";
- if (row.invoiceStatus === "REJECTED") return "rejected";
- if (["EMIT_ERROR","EMIT_FAILED"].includes(row.invoiceStatus)) return "problems";
- if (["APPROVED","EMITTING"].includes(row.invoiceStatus)) return "processing";
- if (!["PENDING","REVIEWED"].includes(row.invoiceStatus) || row.failed || row.status === "FAILED") return "problems";
- if (row.status === "PENDING") return "processing";
- if (!["CONFIDENT","BLOCKED","CORRECTED"].includes(row.status)) return "problems";
- return row.invoiceStatus === "REVIEWED" ? "reviewed" : "pending";
+ return classifyReviewState(row.invoiceStatus, row.status, row.failed);
 }
 export const isEditable = (row: ReviewInvoiceRow) => !row.failed && ["PENDING","REVIEWED"].includes(row.invoiceStatus) && ["CONFIDENT","BLOCKED","CORRECTED"].includes(row.status);
 export function reviewBlockReason(row: ReviewInvoiceRow): string | null {

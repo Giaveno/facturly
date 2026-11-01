@@ -26,18 +26,35 @@ const batchFixtures = [
   { id: "preview-complete", name: "Lote terminado", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-27T12:00:00Z", closedAt: null, closed: false, ticketCount: 1, counts: { pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 1, history: 0 } },
 ];
 const mocks = new Map([
-  ["@/lib/upload/guard", 'export const isUuid = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);'],
+  ["@/lib/upload/guard", 'export const isUuid = value => value.startsWith("preview-") || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);'],
   ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)};`],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
   ["@/lib/db/client", "export const getDb = () => ({});"],
   ["@/lib/clients/clients", `export const listClients = async () => ${JSON.stringify(companies)};`],
   ["@/lib/credentials/service", "export const getCredentialInfo = async () => null;"],
   ["@/lib/review/read-model", `export const listReviewInvoices = async () => ${JSON.stringify(reviewRows)};`],
+  ["@/lib/review/pagination", `
+    import { reviewQueue } from "/src/app/(app)/review/workbench-state.ts";
+    import { emptyReviewCounts } from "/src/lib/review/queue.ts";
+    export async function listReviewPage(db, input) {
+      const all = window.__reviewRows ??= ${JSON.stringify(reviewRows)};
+      let query = {...input};
+      const original = query.ticket ? all.find(row => row.rowId === query.ticket) : null;
+      if (original) query = {...query, status: reviewQueue(original), q:"", company:"", batch:"", from:"", to:""};
+      const matches = all.filter(row => (!query.company || row.clientId===query.company) && (!query.batch || row.batchId===query.batch) && (!query.q || row.fields.name.toLowerCase().includes(query.q.toLowerCase())) && (!query.from || row.fields.date>=query.from) && (!query.to || row.fields.date<=query.to));
+      const counts = emptyReviewCounts();
+      for (const row of matches) counts[reviewQueue(row)]++;
+      const filtered = matches.filter(row => reviewQueue(row)===query.status);
+      const pageCount = Math.max(1,Math.ceil(filtered.length/25));
+      const page = original ? Math.floor(filtered.findIndex(row=>row.rowId===original.rowId)/25)+1 : Math.min(query.page,pageCount);
+      return {rows:filtered.slice((page-1)*25,page*25),counts,total:filtered.length,page,pageCount,query:{...query,page},selectedRowId:query.ticket||query.selected||undefined,missingTicket:!!query.ticket&&!original,companies:${JSON.stringify(companies.map(company => ({ id: company.id, name: company.razonSocial })))},batches:[{id:"preview-batch",name:"Lote visual",clientId:"preview-company"}]};
+    }`],
+  ["@/app/(app)/review/prepare-invoice", 'export const prepareReviewInvoice = async rowId => `preview-invoice-${rowId.split("-").at(-1)}`;'],
   ["@/lib/emission/environment", 'export const resolveArcaEnvironment = () => "homologacion";'],
   ["@/lib/invoices/read-model", 'export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => ({ "preview-approved": "preview-row-3" }); export const listComprobanteBatches = async () => ({ "preview-approved": { id: "preview-batch", name: "Lote visual" } });'],
   ["@/lib/invoices/reconciliation", "export const listReservedAttempts = async () => [];"],
-  ["next/navigation", "export const usePathname = () => window.location.pathname; export const useRouter = () => ({ refresh() {} });"],
-  ["next/link", 'import React from "react"; export default function Link({ children, prefetch, ...props }) { return React.createElement("a", props, children); }'],
+  ["next/navigation", "export const usePathname = () => window.location.pathname; export const useRouter = () => ({ refresh() { void window.__render(); }, push(href) { history.pushState({}, '', href); void window.__render(); }, replace(href) { history.replaceState({}, '', href); void window.__render(); } });"],
+  ["next/link", 'import React from "react"; export default function Link({ children, prefetch, scroll, ...props }) { return React.createElement("a", {...props,onClick(event) { if(new URL(props.href,location.href).pathname === "/review" && location.pathname === "/review") { event.preventDefault(); history.pushState({}, "", props.href); void window.__render(); } }}, children); }'],
   ["next-auth/react", 'export const signIn = async () => ({error:"preview"}); export const signOut = async () => {};'],
 ]);
 const server = await createServer({
@@ -61,7 +78,11 @@ const server = await createServer({
     load(id) { return id.startsWith("\0visual:") ? mocks.get(id.slice(8)) : null; },
     transform(code, id) {
       if (id.replaceAll(String.fromCharCode(92), "/").endsWith("/scripts/visual-fixture.tsx")) {
-        return code.replace('import Home from', 'import BatchesPage from "../src/app/(app)/batches/page";\nimport Home from').replace('"/": Home,', '"/": Home, "/batches": BatchesPage,');
+        return code.replace('import Home from', 'import BatchesPage from "../src/app/(app)/batches/page";\nimport Home from').replace('"/": Home,', '"/": Home, "/batches": BatchesPage,')
+          .replace('async function render()', 'let reactRoot;\nasync function render()')
+          .replace('await (route ?? Home)()', 'await (route ?? Home)({searchParams:Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search)))})')
+          .replace('createRoot(element).render(content);', '(reactRoot ??= createRoot(element)).render(content);')
+          .replace('void render();', 'window.__render=render;\nwindow.addEventListener("popstate",render);\nvoid render();');
       }
       return null;
     },
@@ -108,7 +129,16 @@ try {
       return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : { error: "Error sintético de carga" } });
     }
     const action=actionResponses.get(`${request.method()} ${url.pathname}`);
-    if (action) return route.fulfill(action);
+    if (action) {
+      if (action.status === 200 && (url.pathname.startsWith("/api/invoices/") || request.method() === "DELETE")) {
+        await page.evaluate(({pathname,method}) => {
+          const rows=window.__reviewRows??[];
+          if(method==="DELETE")window.__reviewRows=rows.filter(row=>`/api/rows/${row.rowId}`!==pathname);
+          else for(const row of rows)if(pathname.startsWith(`/api/invoices/${row.invoiceId}/`))row.invoiceStatus=pathname.endsWith("/review")?"REVIEWED":pathname.endsWith("/reject")?"REJECTED":"APPROVED";
+        },{pathname:url.pathname,method:request.method()});
+      }
+      return route.fulfill(action);
+    }
     return route.fulfill({ status: 409, json: { error: "No action is executed by the isolated visual check" } });
   });
 
@@ -272,6 +302,40 @@ try {
   assert.equal(writes.filter(write => write.method === "DELETE").length, 1);
   await page.goto("http://127.0.0.1:4179/invoices");
   await expect(page.getByRole("link", { name: "Ver ticket original", exact: true })).toHaveAttribute("href", "/review?ticket=preview-row-3");
+  await page.goto("http://127.0.0.1:4179/review");
+  await page.getByRole("button", { name: "Editar datos", exact: true }).waitFor();
+  await page.evaluate(async () => {
+    const template=window.__reviewRows[0];
+    window.__reviewRows=Array.from({length:62},(_,index)=>({...template,rowId:`preview-volume-${index}`,invoiceId:`preview-volume-invoice-${index}`,invoiceStatus:index===61?"EMITTED":index===60?"REVIEWED":"PENDING",fields:{...template.fields,name:`Volumen ${index}`}}));
+    await window.__render();
+  });
+  await expect(page.getByText("60 resultados · Página 1 de 3")).toBeVisible();
+  await expect(page.locator(".queue-item")).toHaveCount(25);
+  await page.getByRole("link", {name:"Siguiente",exact:true}).click();
+  await expect(page.getByText("60 resultados · Página 2 de 3")).toBeVisible();
+  await page.getByRole("button", {name:/Volumen 30/}).click();
+  await page.getByRole("button", {name:"Editar datos",exact:true}).click();
+  await page.getByLabel("Nombre o razón social", {exact:true}).fill("Borrador de página dos");
+  await page.getByRole("button", {name:"Revisados",exact:true}).click();
+  await expect(page.getByText("1 resultados · Página 1 de 1")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText("60 resultados · Página 2 de 3")).toBeVisible();
+  await expect(page.getByLabel("Nombre o razón social", {exact:true})).toHaveValue("Borrador de página dos");
+  actionResponses.set("POST /api/rows/preview-volume-30/corrections", {status:200,json:{}});
+  await page.getByRole("button", {name:"Guardar correcciones",exact:true}).click();
+  await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Volumen 30");
+  await expect(page.getByText("60 resultados · Página 2 de 3")).toBeVisible();
+  assert.ok(page.url().includes("page=2") && page.url().includes("selected=preview-volume-30"));
+  await page.getByRole("searchbox", {name:"Buscar comprobante"}).fill("Volumen 59");
+  await page.getByRole("searchbox", {name:"Buscar comprobante"}).press("Enter");
+  await expect(page.getByText("1 resultados · Página 1 de 1")).toBeVisible();
+  await expect(page.locator(".queue-item")).toHaveCount(1);
+  assert.ok(page.url().includes("q=Volumen+59"));
+  await page.evaluate(async()=>{history.pushState({},"","/review?ticket=preview-volume-61");await window.__render();});
+  await expect(page.getByText("Ticket original · solo lectura")).toBeVisible();
+  await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Volumen 61");
+  await expect(page.getByRole("button", {name:"Editar datos",exact:true})).toHaveCount(0);
+  console.log("PASS bounded 25-row pages, complete 60-result counts, URL search, Back restoring page/selection/draft, correction refresh and exact history lookup");
   assert.equal(externalRequests.length, 0);
   assert.deepEqual(browserErrors, []);
   console.log("PASS queue classification, fiscal locks, failed-action retention, save without approval, review/reject/approve advancement, deletion navigation and original-ticket link");

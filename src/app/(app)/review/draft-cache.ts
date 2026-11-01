@@ -5,6 +5,10 @@ let retained:DraftCache={drafts:{},editing:{}};
 export function retainReviewDrafts(drafts:DraftCache["drafts"],editing:DraftCache["editing"]):void {
  retained={drafts:structuredClone(drafts),editing:{...editing}};
 }
+export function retainReviewPageDrafts(rowIds:string[],drafts:DraftCache["drafts"],editing:DraftCache["editing"]):void {
+ for (const id of rowIds) { delete retained.drafts[id]; delete retained.editing[id]; }
+ retained={drafts:{...retained.drafts,...structuredClone(drafts)},editing:{...retained.editing,...editing}};
+}
 export function restoreReviewDrafts(rowIds:string[]):DraftCache {
  const allowed=new Set(rowIds);
  return {drafts:Object.fromEntries(Object.entries(retained.drafts).filter(([id])=>allowed.has(id)).map(([id,draft])=>[id,{...draft}])),editing:Object.fromEntries(Object.entries(retained.editing).filter(([id])=>allowed.has(id)))};

@@ -4,28 +4,30 @@ import { FileText, LockKeyhole } from "lucide-react";
 import React, { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { ReviewInvoiceRow } from "@/lib/review/read-model";
+import type { ReviewPageResult } from "@/lib/review/pagination";
+import { reviewHref, type ReviewQuery } from "@/lib/review/query";
 import { formatCentavos, parseToCentavos } from "@/domain/money";
 import ReceiptViewer from "./receipt-viewer";
 import FiscalPreview from "./fiscal-preview";
 import { isEditable, reviewBlockReason, statusLabel, reviewQueue, nextReviewTicket, type ReviewQueue } from "./workbench-state";
-import { removeReviewDraft, clearReviewDrafts, retainReviewDrafts, restoreReviewDrafts, type ReviewDraft } from "./draft-cache";
+import { removeReviewDraft, clearReviewDrafts, retainReviewDrafts, retainReviewPageDrafts, restoreReviewDrafts, type ReviewDraft } from "./draft-cache";
 import "./review-workbench.css";
 
 type Draft = ReviewDraft;
 const money = (amount:number) => new Intl.NumberFormat("es-AR",{style:"currency",currency:"ARS"}).format(amount/100);
 const fromRow = (row:ReviewInvoiceRow):Draft => ({name:row.fields.name,cuit:row.cuit??"",date:row.fields.date,amount:formatCentavos(row.fields.amount),recipientMode:row.recipientMode,taxRate:row.taxRate === null ? "" : String(row.taxRate)});
 
-export default function ReviewWorkbench({rows,environment,selectedRowId,batchId}: {rows:ReviewInvoiceRow[];environment:"production"|"homologacion";selectedRowId?:string;batchId?:string}) {
+export default function ReviewWorkbench({rows,environment,selectedRowId,batchId,pagination,prepareInvoice}: {rows:ReviewInvoiceRow[];environment:"production"|"homologacion";selectedRowId?:string;batchId?:string;pagination?:ReviewPageResult;prepareInvoice?:(rowId:string)=>Promise<string>}) {
  const router = useRouter();
  const [deletedRows,setDeletedRows] = useState<string[]>([]);
  const [deletionNotice,setDeletionNotice] = useState("");
  const [selected,setSelected] = useState(selectedRowId??"");
  const [transitions,setTransitions] = useState<Record<string,{previous:string;next:string}>>({});
- const [issuer,setIssuer] = useState("all");
- const [query,setQuery] = useState("");
+ const [issuer,setIssuer] = useState(pagination?.query.company || "all");
+ const [query,setQuery] = useState(pagination?.query.q ?? "");
  const [filter,setFilter] = useState<ReviewQueue>(()=>{
   const initial=rows.find(item=>item.rowId===selectedRowId);
-  return initial ? reviewQueue(initial) : "pending";
+  return pagination?.query.status ?? (initial ? reviewQueue(initial) : "pending");
  });
  const [mode,setMode] = useState("details");
  const [drafts,setDrafts] = useState<Record<string,Draft>>({});
@@ -41,7 +43,7 @@ export default function ReviewWorkbench({rows,environment,selectedRowId,batchId}
   const transition=transitions[item.rowId];
   return transition && item.invoiceStatus===transition.previous ? {...item,invoiceStatus:transition.next} : item;
  });
- const visible = currentRows.filter(r=>!deletedRows.includes(r.rowId) && (issuer==="all" || r.clientId===issuer) && `${r.fields.name} ${r.cuit??""} ${r.rowId} ${r.razonSocial}`.toLocaleLowerCase("es-AR").includes(query.toLocaleLowerCase("es-AR")) && reviewQueue(r)===filter);
+ const visible = currentRows.filter(r=>!deletedRows.includes(r.rowId) && (pagination || ((issuer==="all" || r.clientId===issuer) && `${r.fields.name} ${r.cuit??""} ${r.rowId} ${r.razonSocial}`.toLocaleLowerCase("es-AR").includes(query.toLocaleLowerCase("es-AR")))) && reviewQueue(r)===filter);
  const row = visible.find(r=>r.rowId===selected) ?? visible[0];
  const dirtyIds = Object.keys(drafts).filter(id=>{if(deletedRows.includes(id))return false;const original=rows.find(r=>r.rowId===id);return original && JSON.stringify(drafts[id])!==JSON.stringify(fromRow(original));});
  const hasDirty = dirtyIds.length>0;
@@ -52,35 +54,53 @@ export default function ReviewWorkbench({rows,environment,selectedRowId,batchId}
   });
  },[rows]);
  useEffect(()=>{
+  if (pagination) setSelected(selectedRowId ?? "");
+ },[pagination,selectedRowId]);
+ useEffect(()=>{
   if (cacheRestored)return;
   const retained=restoreReviewDrafts(rows.map(item=>item.rowId));
   setDrafts(retained.drafts);setEditing(retained.editing);setCacheRestored(true);
  },[rows,cacheRestored]);
- useEffect(()=>{if(cacheRestored)retainReviewDrafts(drafts,editing);},[drafts,editing,cacheRestored]);
+ useEffect(()=>{if(cacheRestored){if(pagination)retainReviewPageDrafts(rows.map(item=>item.rowId),Object.fromEntries(Object.entries(drafts).filter(([id])=>rows.some(row=>row.rowId===id))),Object.fromEntries(Object.entries(editing).filter(([id])=>rows.some(row=>row.rowId===id))));else retainReviewDrafts(drafts,editing);}},[drafts,editing,cacheRestored,pagination,rows]);
  useEffect(()=>{
   if (!hasDirty) return;
   const beforeUnload=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue="";};
-  const beforeNavigation=(event:MouseEvent)=>{const anchor=event.target instanceof Element ? event.target.closest("a[href]") : null;if(anchor){if(!window.confirm("Hay correcciones sin guardar. ¿Desea salir y descartarlas?")){event.preventDefault();event.stopPropagation();}else{clearReviewDrafts();}}};
+  const beforeNavigation=(event:MouseEvent)=>{const anchor=event.target instanceof Element ? event.target.closest("a[href]") : null;if(anchor && !(pagination && new URL(anchor.getAttribute("href")??"",window.location.href).pathname==="/review")){if(!window.confirm("Hay correcciones sin guardar. ¿Desea salir y descartarlas?")){event.preventDefault();event.stopPropagation();}else{clearReviewDrafts();}}};
   window.addEventListener("beforeunload",beforeUnload);
   document.addEventListener("click",beforeNavigation,true);
   return ()=>{window.removeEventListener("beforeunload",beforeUnload);document.removeEventListener("click",beforeNavigation,true);};
- },[hasDirty]);
+ },[hasDirty,pagination]);
  function update(key:keyof Draft,value:string) { if(!row)return;setDrafts(current=>({...current,[row.rowId]:{...(current[row.rowId]??fromRow(row)),[key]:value,...(key === "recipientMode" ? {cuit:""} : {})}})); }
  function cancel() {if(!row)return;if(dirtyIds.includes(row.rowId)&&!window.confirm("¿Descartar las correcciones sin guardar de este comprobante?"))return;setDrafts(current=>{const next={...current};delete next[row.rowId];return next;});setEditing(current=>({...current,[row.rowId]:false}));}
+ function navigate(changes:Partial<ReviewQuery>) {
+  if(pagination)router.push(reviewHref(pagination.query,{page:1,ticket:"",selected:"",...changes}),{scroll:false});
+ }
+ function selectTicket(id:string) {
+  setSelected(id);
+  if(pagination)router.replace(reviewHref(pagination.query,{ticket:"",selected:id}),{scroll:false});
+ }
  function advance(targetId:string) {
-  setSelected(nextReviewTicket(visible,targetId));
+  const next=nextReviewTicket(visible,targetId);
+  setSelected(next);
+  if(pagination)router.replace(reviewHref(pagination.query,{ticket:"",selected:next}),{scroll:false});
  }
  async function run(path:string,body:unknown,success:string,nextStatus?:string):Promise<boolean> {
   if(!row || pending)return false;
   const rowId=row.rowId;setBusy(true);setMessage(null);
   try {
-   const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
+   let actionPath=path;
+   if(!row.invoiceId && prepareInvoice && path.startsWith("/api/invoices/")){
+    const invoiceId=await prepareInvoice(rowId);
+    actionPath=path.replace("/api/invoices//",`/api/invoices/${invoiceId}/`);
+   }
+   const response=await fetch(actionPath,{method:"POST",headers:{"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
    if(!response.ok){const result=await response.json().catch(()=>({}));setMessage({rowId,text:(path.endsWith("/corrections") || response.status===409)&&typeof result.error==="string"?result.error:response.status===409?"El comprobante cambió o no está listo para esta acción. Actualice los datos y vuelva a revisar.":response.status===401?"La sesión venció. Inicie sesión nuevamente.":"No se pudo completar la acción. Revise los datos e intente nuevamente."});return false;}
    setMessage({rowId,text:success});
    if(nextStatus){
     setTransitions(current=>({...current,[rowId]:{previous:row.invoiceStatus,next:nextStatus}}));
     advance(rowId);setDeletionNotice(`Comprobante ${rowId.slice(0,8)}: ${success}`);
    }
+   if(pagination && !nextStatus) selectTicket(rowId);
    startTransition(()=>router.refresh());return true;
   } catch {setMessage({rowId,text:"No se pudo conectar con el servicio. Intente nuevamente."});return false;}
   finally {setBusy(false);}
@@ -121,11 +141,12 @@ export default function ReviewWorkbench({rows,environment,selectedRowId,batchId}
  const environmentLabel=environment==="production"?"Producción":"Homologación";
  const issuerList=[...new Map(rows.map(r=>[r.clientId,r])).values()];
  return <main className="page-content review-page">
-  <div className="page-heading review-heading"><div><p className="eyebrow">01 / Flujo de trabajo</p><h1>Revisión de comprobantes</h1><p className="lede">Revisión de información, correcciones y confirmación antes de aprobar.</p></div><div className="heading-actions"><label className="issuer-select"><span>Empresa emisora</span><select value={issuer} disabled={pending} onChange={e=>setIssuer(e.target.value)}><option value="all">Todas las empresas</option>{issuerList.map(r=><option key={r.clientId} value={r.clientId}>{r.razonSocial} · CUIT {r.issuerCuit} · PV {r.ptoVta}</option>)}</select></label><Link className="btn" href="/">+ Nueva carga</Link></div></div>
-  {batchId && <p className="draft-notice">Lote: {rows[0]?.batchName ?? batchId} · {rows.length} tickets · <Link href="/batches">Volver a Lotes</Link></p>}
+  <div className="page-heading review-heading"><div><p className="eyebrow">01 / Flujo de trabajo</p><h1>Revisión de comprobantes</h1><p className="lede">Revisión de información, correcciones y confirmación antes de aprobar.</p></div><div className="heading-actions"><label className="issuer-select"><span>Empresa emisora</span><select value={issuer} disabled={pending} onChange={e=>{if(pagination)navigate({company:e.target.value==="all"?"":e.target.value,batch:""});else setIssuer(e.target.value);}}><option value="all">Todas las empresas</option>{pagination ? pagination.companies.map(company=><option key={company.id} value={company.id}>{company.name}</option>) : issuerList.map(r=><option key={r.clientId} value={r.clientId}>{r.razonSocial} · CUIT {r.issuerCuit} · PV {r.ptoVta}</option>)}</select></label><Link className="btn" href="/">+ Nueva carga</Link></div></div>
+  {batchId && <p className="draft-notice">Lote: {rows[0]?.batchName ?? batchId} · {pagination ? Object.values(pagination.counts).reduce((sum,value)=>sum+value,0) : rows.length} tickets · <Link href="/batches">Volver a Lotes</Link></p>}
   {deletionNotice && <p className="draft-notice" role="status">{deletionNotice}</p>}
   {hasDirty && <p className="draft-notice" role="status">{dirtyIds.length} comprobante(s) con cambios sin guardar. Los borradores se conservan al cambiar de comprobante o filtro.</p>}
-  <div className="review-workbench"><aside className="queue" aria-label="Cola de revisión"><div className="queue-top"><div className="queue-title"><strong>Bandeja de trabajo</strong><span>{visible.length}</span></div><label className="search-field"><span className="sr-only">Buscar comprobante</span><input type="search" placeholder="Buscar comprobante…" value={query} disabled={pending} onChange={e=>setQuery(e.target.value)} /></label><div className="queue-filter" aria-label="Filtrar por estado">{([["pending","Por revisar"],["reviewed","Revisados"],["processing","Procesando"],["problems","Con problemas"],["rejected","Rechazados"],["history","Historial"]] as const).map(([value,label])=><button type="button" key={value} className={`filter-pill ${filter===value?"active":""}`} aria-pressed={filter===value} disabled={pending} onClick={()=>setFilter(value)}>{label}</button>)}</div></div><div className="queue-list" role="region" aria-label="Comprobantes de la bandeja" tabIndex={0}>{visible.map((item,index)=><button type="button" key={item.rowId} className={`queue-item ${row?.rowId===item.rowId?"active":""}`} aria-pressed={row?.rowId===item.rowId} disabled={pending} onClick={()=>setSelected(item.rowId)}><div className="queue-row"><span className="queue-id">{index+1} / {visible.length}</span><span className={`status-pill ${item.invoiceStatus==="REVIEWED"?"status-ready":"status-muted"}`}>{statusLabel(item)}</span></div><strong>{item.recipientMode === "consumer_final" ? "Consumidor Final" : item.fields.name || "Sin destinatario identificado"}</strong><div className="queue-sub">{item.razonSocial}</div><div className="queue-sub">{item.fields.date || "Fecha sin identificar"}{dirtyIds.includes(item.rowId)?" · Sin guardar":""}</div><div className="queue-amount">{item.fields.amount>0?money(item.fields.amount):"Importe sin extraer"}</div></button>)}{!visible.length&&<p className="queue-empty">No hay comprobantes para este filtro.</p>}</div><div className="queue-footer">Guardar ≠ confirmar revisión ≠ aprobar</div></aside>
+  {pagination && <form className="review-query-controls" action="/review" onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);navigate({q:query,from:String(data.get("from")??""),to:String(data.get("to")??"")});}}><label>Lote<select aria-label="Filtrar por lote" value={batchId??""} disabled={pending} onChange={event=>navigate({batch:event.target.value})}><option value="">Todos los lotes</option>{pagination.batches.filter(batch=>!pagination.query.company || batch.clientId===pagination.query.company).map(batch=><option key={batch.id} value={batch.id}>{batch.name}</option>)}</select></label><label>Desde<input type="date" name="from" defaultValue={pagination.query.from} key={`from:${pagination.query.from}`} /></label><label>Hasta<input type="date" name="to" defaultValue={pagination.query.to} key={`to:${pagination.query.to}`} /></label><button className="btn" type="submit" disabled={pending}>Aplicar filtros y búsqueda</button></form>}
+  <div className="review-workbench"><aside className="queue" aria-label="Cola de revisión"><div className="queue-top"><div className="queue-title"><strong>Bandeja de trabajo</strong><span>{pagination?.total ?? visible.length}</span></div><label className="search-field"><span className="sr-only">Buscar comprobante</span><input type="search" placeholder="Buscar comprobante…" value={query} disabled={pending} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==="Enter" && pagination){event.preventDefault();navigate({q:query});}}} /></label><div className="queue-filter" aria-label="Filtrar por estado">{([["pending","Por revisar"],["reviewed","Revisados"],["processing","Procesando"],["problems","Con problemas"],["rejected","Rechazados"],["history","Historial"]] as const).map(([value,label])=><button type="button" key={value} aria-label={label} className={`filter-pill ${filter===value?"active":""}`} aria-pressed={filter===value} disabled={pending} onClick={()=>{if(pagination)navigate({status:value});else setFilter(value);}}>{label}{pagination && <span aria-hidden="true"> ({pagination.counts[value]})</span>}</button>)}</div></div><div className="queue-list" role="region" aria-label="Comprobantes de la bandeja" tabIndex={0}>{visible.map((item,index)=><button type="button" key={item.rowId} className={`queue-item ${row?.rowId===item.rowId?"active":""}`} aria-pressed={row?.rowId===item.rowId} disabled={pending} onClick={()=>selectTicket(item.rowId)}><div className="queue-row"><span className="queue-id">{index+1} / {visible.length}</span><span className={`status-pill ${item.invoiceStatus==="REVIEWED"?"status-ready":"status-muted"}`}>{statusLabel(item)}</span></div><strong>{item.recipientMode === "consumer_final" ? "Consumidor Final" : item.fields.name || "Sin destinatario identificado"}</strong><div className="queue-sub">{item.razonSocial}</div><div className="queue-sub">{item.fields.date || "Fecha sin identificar"}{dirtyIds.includes(item.rowId)?" · Sin guardar":""}</div><div className="queue-amount">{item.fields.amount>0?money(item.fields.amount):"Importe sin extraer"}</div></button>)}{!visible.length&&<p className="queue-empty">No hay comprobantes para este filtro.</p>}</div>{pagination && <nav className="review-pagination" aria-label="Paginación de revisión"><p>{pagination.total} resultados · Página {pagination.page} de {pagination.pageCount}</p>{pagination.page>1 && <Link href={reviewHref(pagination.query,{page:pagination.page-1,ticket:"",selected:""})} scroll={false}>Anterior</Link>} {pagination.page<pagination.pageCount && <Link href={reviewHref(pagination.query,{page:pagination.page+1,ticket:"",selected:""})} scroll={false}>Siguiente</Link>}</nav>}<div className="queue-footer">Guardar ≠ confirmar revisión ≠ aprobar</div></aside>
   {row?<div className={`work-area ${mode==="image"?"image-mode":""}`}><div className="work-top"><div className="work-identity"><span className="work-identity-icon" aria-hidden="true"><FileText size={18} strokeWidth={1.6} aria-hidden="true" /></span><span><strong>Comprobante {row.rowId.slice(0,8)}</strong><small>Emisor: {row.razonSocial}</small>{row.batchId && <small><Link href={`/review?batch=${encodeURIComponent(row.batchId)}`}>{row.batchName ?? "Ver lote"}</Link></small>}</span></div><div className="work-top-right"><span className="status-pill status-muted">{statusLabel(row)}</span><div className="mobile-work-tabs" aria-label="Vista del comprobante"><button type="button" className={mode==="image"?"active":""} aria-pressed={mode==="image"} onClick={()=>setMode("image")}>Imagen</button><button type="button" className={mode==="details"?"active":""} aria-pressed={mode==="details"} onClick={()=>setMode("details")}>Datos</button></div></div></div><div className="work-content"><ReceiptViewer key={row.rowId} rowId={row.rowId}/><section className="review-details" aria-label="Datos extraídos"><div className="detail-body"><div className="detail-kicker"><span className="tiny-label">{filter==="history"?"Ticket original · solo lectura":"REVISIÓN DE DATOS"}</span></div><h2>{row.recipientMode === "consumer_final" ? "Consumidor Final" : row.fields.name||"Destinatario sin identificar"}</h2><div className="detail-summary">La empresa emisora y el destinatario son entidades distintas.</div><div className="issuer-block"><div><div className="issuer-caption">EMPRESA EMISORA · NO ES EL DESTINATARIO</div><strong>{row.razonSocial}</strong><small>CUIT {row.issuerCuit} · Punto de venta {String(row.ptoVta).padStart(4,"0")}</small></div><span className="lock-icon" aria-label="Emisor definido al cargar"><LockKeyhole size={16} strokeWidth={1.6} aria-hidden="true" /></span></div>
    {row.status==="PENDING"||row.failed?<div className="failed-state"><h3>{row.failed?"No se pudieron extraer los datos":"Esperando datos extraídos"}</h3><p>{reviewBlockReason(row)}</p><button type="button" className="btn" disabled={pending} onClick={()=>startTransition(()=>router.refresh())}>Actualizar estado</button></div>:<><div className="detail-section-title">Destinatario / receptor</div><div className="field full"><label className="field-label" htmlFor="recipient-mode">Modo de destinatario</label>{editing[row.rowId]&&isEditable(row)?<select id="recipient-mode" value={(drafts[row.rowId]??fromRow(row)).recipientMode??row.recipientMode} disabled={pending} onChange={e=>update("recipientMode",e.target.value)}><option value="consumer_final">Consumidor Final</option><option value="identified">Facturar a un CUIT</option></select>:<div className="read-value">{row.recipientMode === "consumer_final" ? "Consumidor Final" : "Facturar a un CUIT"}</div>}<p className="source-note">{row.recipientModeSource === "upload_default" ? "Modo predeterminado de la carga; no proviene del OCR." : row.recipientModeSource === "manual" ? "Modo seleccionado manualmente." : "Modo conservado por migración; requiere nueva revisión."} El CUIT se clasifica en Padrón al aprobar; si no se puede verificar, la aprobación se bloquea. Sin identificar: solo importes menores a $10.000.000. Para deducciones que requieren CUIT, no use el modo anónimo.</p></div><div className="detail-fields">{([['name','Nombre o razón social'],['cuit','CUIT del destinatario'],['date','Fecha del comprobante'],['amount','Importe total (ARS)']] as const).map(([key,label])=>{
     const draft=drafts[row.rowId]??fromRow(row);if(key==="cuit" && (editing[row.rowId]&&isEditable(row) ? draft.recipientMode??row.recipientMode : row.recipientMode)==="consumer_final")return null;const manual=row.manualFields.includes(key)||(key==="cuit"&&row.cuitSource==="manual");

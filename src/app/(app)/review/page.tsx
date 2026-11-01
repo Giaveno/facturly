@@ -1,16 +1,18 @@
 import React from "react";
-import { isUuid } from "@/lib/upload/guard";
 import { getDb } from "@/lib/db/client";
-import { listReviewInvoices } from "@/lib/review/read-model";
+import { listReviewPage } from "@/lib/review/pagination";
+import { parseReviewQuery, reviewHref, type ReviewSearchParams } from "@/lib/review/query";
 import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { prepareReviewInvoice } from "./prepare-invoice";
 import ReviewWorkbench from "./review-workbench";
 export const dynamic = "force-dynamic";
-interface ReviewPageProps {searchParams?:Promise<{ticket?:string;batch?:string}>}
-export default function ReviewPage():Promise<React.JSX.Element>;
-export default function ReviewPage(props:ReviewPageProps):Promise<React.JSX.Element>;
-export default async function ReviewPage(props?:ReviewPageProps) {
- const selection=await props?.searchParams;
- if (selection?.batch && !isUuid(selection.batch)) return <main className="page-content"><h1>Lote inválido</h1></main>;
- const rows = await listReviewInvoices(getDb(), selection?.batch);
- return <ReviewWorkbench batchId={selection?.batch} key={`${selection?.batch??"all"}:${selection?.ticket??"queue"}`} rows={rows} selectedRowId={selection?.ticket} environment={resolveArcaEnvironment(process.env)} />;
+interface ReviewPageProps { searchParams?: Promise<ReviewSearchParams> }
+export default function ReviewPage(): Promise<React.JSX.Element>;
+export default function ReviewPage(props: ReviewPageProps): Promise<React.JSX.Element>;
+export default async function ReviewPage(props?: ReviewPageProps) {
+  const query = parseReviewQuery(await props?.searchParams ?? {});
+  if (query.invalid) return <main className="page-content"><h1>Filtros inválidos</h1><a href="/review">Volver a Revisión</a></main>;
+  const pagination = await listReviewPage(getDb(), query);
+  if (pagination.missingTicket) return <main className="page-content"><h1>Comprobante no encontrado</h1><a href="/review">Volver a Revisión</a></main>;
+  return <ReviewWorkbench key={reviewHref(pagination.query, { selected: "", ticket: "" })} rows={pagination.rows} pagination={pagination} batchId={pagination.query.batch || undefined} selectedRowId={pagination.selectedRowId} prepareInvoice={prepareReviewInvoice} environment={resolveArcaEnvironment(process.env)} />;
 }

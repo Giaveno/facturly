@@ -1,8 +1,8 @@
 import { desc, eq } from "drizzle-orm";
 import { batches, clients } from "@/lib/db/schema";
 import type { Db } from "@/lib/db/types";
-import { listReviewInvoices } from "@/lib/review/read-model";
-import { reviewQueue, type ReviewQueue } from "@/app/(app)/review/workbench-state";
+import { countReviewBatches } from "@/lib/review/pagination";
+import { emptyReviewCounts } from "@/lib/review/queue";
 import { writeAudit } from "@/lib/audit/audit";
 
 export type BatchTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -38,12 +38,15 @@ export async function selectUploadBatch(tx: BatchTransaction, clientId: string, 
 export async function listBatches(db: Db) {
   const records = await db.select({ id: batches.id, name: batches.name, clientId: batches.clientId, company: clients.razonSocial, createdAt: batches.createdAt, closedAt: batches.closedAt })
     .from(batches).innerJoin(clients, eq(batches.clientId, clients.id)).orderBy(desc(batches.createdAt), batches.id);
-  const rows = await listReviewInvoices(db, undefined, false);
+  const totals = await countReviewBatches(db);
+  const byBatch = new Map(records.map(batch => [batch.id, emptyReviewCounts()]));
+  for (const total of totals) {
+    const counts = byBatch.get(total.batchId);
+    if (counts) counts[total.queue] = Number(total.count);
+  }
   return records.map(batch => {
-    const counts: Record<ReviewQueue, number> = { pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 0, history: 0 };
-    const tickets = rows.filter(row => row.batchId === batch.id);
-    for (const ticket of tickets) counts[reviewQueue(ticket)]++;
-    return { ...batch, closed: batch.closedAt !== null, ticketCount: tickets.length, counts };
+    const counts = byBatch.get(batch.id) ?? emptyReviewCounts();
+    return { ...batch, closed: batch.closedAt !== null, ticketCount: Object.values(counts).reduce((sum, value) => sum + value, 0), counts };
   });
 }
 export async function renameBatch(db: Db, id: string, name: string) {
@@ -58,8 +61,8 @@ export async function closeBatch(db: Db, id: string) {
   return db.transaction(async tx => {
     const batch = await lockBatch(tx, id);
     if (batch.closedAt) return;
-    const rows = await listReviewInvoices(tx, id, false);
-    if (rows.some(row => !["history", "rejected"].includes(reviewQueue(row)))) {
+    const totals = await countReviewBatches(tx, id);
+    if (totals.some(total => !["history", "rejected"].includes(total.queue) && Number(total.count) > 0)) {
       throw new BatchError(409, "Batch still has unfinished work");
     }
     await tx.update(batches).set({ closedAt: new Date() }).where(eq(batches.id, id));
