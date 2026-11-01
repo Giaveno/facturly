@@ -13,7 +13,8 @@ vi.mock("@/lib/pipeline/ingest", () => ({ queueUpload: vi.fn() }));
 vi.mock("@/lib/inngest/client", () => ({ inngest: { send: vi.fn() } }));
 const storagePut = vi.fn();
 const storageDelete = vi.fn();
-vi.mock("@/adapters/storage/local-receipt-storage", () => ({
+vi.mock("@/adapters/storage/local-receipt-storage", async original => ({
+  ...await original<typeof import("@/adapters/storage/local-receipt-storage")>(),
   LocalReceiptStorage: class { put = storagePut; delete = storageDelete; get = vi.fn(); },
 }));
 
@@ -52,12 +53,13 @@ describe("upload batch integration", () => {
     vi.mocked(queueUpload).mockImplementation(actual.queueUpload);
     vi.mocked(inngest.send).mockResolvedValue({} as never);
   });
+  let imageSequence = 0;
   async function upload(clientId: string, batchId?: string, batchName?: string) {
     const form = new FormData();
     form.set("clientId", clientId);
     if (batchId !== undefined) form.set("batchId", batchId);
     if (batchName !== undefined) form.set("batchName", batchName);
-    form.append("photos", new File([new Uint8Array([0xff, 0xd8, 0xff, 1])], "synthetic.jpg", { type: "image/jpeg" }));
+    form.append("photos", new File([new Uint8Array([0xff, 0xd8, 0xff, imageSequence++])], "synthetic.jpg", { type: "image/jpeg" }));
     return uploadPOST(new Request("http://app.test/api/upload", { method: "POST", headers: { host: "app.test" }, body: form }));
   }
   it("preserves old uploads and appends only to the selected open company batch", async () => {
@@ -149,13 +151,14 @@ describe("upload route — server-side auth (W1) + same-origin (W2)", () => {
 
   it("preserves committed rows and files when event dispatch fails", async () => {
     vi.mocked(requireAccountantSession).mockImplementation(async () => {});
-    vi.mocked(queueUpload).mockResolvedValue({
-      batchId: "batch-1", clientId: "550e8400-e29b-41d4-a716-446655440000",
-      rows: [{ id: "row-1", status: "PENDING", cuit: null }, { id: "row-2", status: "PENDING", cuit: null }],
-    });
+    const handle = await createTestDb();
+    testGetDb.mockReturnValue(handle.db);
+    const [company] = await handle.db.insert(clients).values({ cuit: "20123456786", razonSocial: "Partial", ptoVta: 1, condicionIva: "ri" }).returning();
+    const actual = await vi.importActual<typeof import("@/lib/pipeline/ingest")>("@/lib/pipeline/ingest");
+    vi.mocked(queueUpload).mockImplementation(actual.queueUpload);
     vi.mocked(inngest.send).mockResolvedValueOnce({} as never).mockRejectedValueOnce(new Error("private path"));
     const form = new FormData();
-    form.set("clientId", "550e8400-e29b-41d4-a716-446655440000");
+    form.set("clientId", company!.id);
     form.append("photos", new File([new Uint8Array([0xff, 0xd8, 0xff, 1])], "receipt.jpg", { type: "image/jpeg" }));
     form.append("photos", new File([new Uint8Array([0xff, 0xd8, 0xff, 2])], "receipt-2.jpg", { type: "image/jpeg" }));
     const req = new Request("http://app.example.com/api/upload", { method: "POST", headers: { host: "app.example.com" }, body: form });
@@ -165,5 +168,7 @@ describe("upload route — server-side auth (W1) + same-origin (W2)", () => {
     expect((await res.json()).error).toMatch(/saved/i);
     expect(storageDelete).not.toHaveBeenCalled();
     expect(queueUpload).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledTimes(2);
+    await handle.close();
   });
 });

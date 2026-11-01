@@ -185,6 +185,12 @@ export const photos = pgTable("photos", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+export const uploadFingerprints = pgTable("upload_fingerprints", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  clientId: uuid("client_id").notNull().references(() => clients.id),
+  sha256: text("sha256").notNull(),
+}, table => [uniqueIndex("upload_fingerprints_company_hash_unique").on(table.clientId, table.sha256)]);
+
 /** One OCR-extracted row per photo. */
 export const ocrRows = pgTable(
   "ocr_rows",
@@ -218,6 +224,13 @@ export const ocrRows = pgTable(
     check("ocr_rows_tax_rate_check", sql`${table.taxRate} IN (10.5, 21, 27)`),
   ],
 );
+
+export const ocrDispatch = pgTable("ocr_dispatch", {
+  rowId: uuid("row_id").primaryKey().references(() => ocrRows.id, { onDelete: "cascade" }),
+  attempt: uuid("attempt").notNull().defaultRandom(),
+  sentAt: timestamp("sent_at"),
+  startedAt: timestamp("started_at"),
+});
 
 /**
  * The invoice derived from an OCR row (materialized at review time). Receptor

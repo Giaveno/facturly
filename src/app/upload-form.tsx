@@ -17,6 +17,7 @@ export default function UploadForm({ clients, batches = [] }: { clients: UploadC
   const [dragging, setDragging] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [schedulingPending, setSchedulingPending] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const selectedClient = clients.find(client => client.id === clientId);
   const [savedBatch, setSavedBatch] = useState<UploadBatch | null>(null);
@@ -38,11 +39,14 @@ export default function UploadForm({ clients, batches = [] }: { clients: UploadC
       data.delete("photos");
       files.forEach(file => data.append("photos", file));
       const response = await fetch("/api/upload", { method: "POST", body: data });
-      const result: { error?: string; batchId?: string; rows?: unknown[] } = await response.json().catch(() => ({}));
+      const result: { error?: string; batchId?: string; rows?: unknown[]; saved?: boolean } = await response.json().catch(() => ({}));
       setFeedback(response.ok
         ? `Carga recibida. Se registraron ${result.rows?.length ?? 0} comprobante(s) para procesar.`
+        : result.saved ? "La carga quedó guardada, pero parte del OCR está pendiente de programación. Abrí el lote en Revisión y usá Recuperar procesamiento; no vuelvas a subir estos archivos."
+        : result.error === "Identical file already uploaded for this company" ? "Ya se cargó un archivo idéntico para esta empresa. No se agregó ningún ticket: revisá el lote original o quitá el archivo repetido."
         : result.error ?? "No se pudo completar la carga. Revisá los archivos e intentá nuevamente.");
-      if (response.ok) {
+      if (response.ok || result.saved) {
+        setSchedulingPending(result.saved === true);
         setFiles([]);
         if (result.batchId) {
           setBatchId(result.batchId);
@@ -66,7 +70,7 @@ export default function UploadForm({ clients, batches = [] }: { clients: UploadC
       </select>{selectedClient && <small>CUIT {selectedClient.cuit}</small>}</label></div> : <div className="empty-state"><strong>Primero necesitás registrar una empresa emisora.</strong><p>Después vas a poder asociar cada carga a un cliente real.</p><Link className="button" href="/clients">Ir a Clientes</Link></div>}
       <label>Destino de la carga<select value={batchMode} disabled={submitting} onChange={event => setBatchMode(event.target.value)}><option value="create">Crear un lote</option><option value="append">Agregar archivos a uno abierto</option></select></label>
       {batchMode === "create" ? <label>Nombre del lote<input name="batchName" value={batchName} onChange={event => setBatchName(event.target.value)} maxLength={100} required disabled={submitting} /></label> : <label>Lote abierto<select name="batchId" value={batchId} onChange={event => setBatchId(event.target.value)} required disabled={submitting}><option value="">Seleccioná un lote</option>{openBatches.map(batch => <option key={batch.id} value={batch.id}>{batch.name}</option>)}</select></label>}
-      {savedBatch && <Link href={`/review?batch=${encodeURIComponent(savedBatch.id)}`}>Revisar este lote</Link>}
+      {savedBatch && <Link href={`/review?batch=${encodeURIComponent(savedBatch.id)}${schedulingPending ? "&status=processing" : ""}`}>Revisar este lote</Link>}
       <div className={`dropzone ${dragging ? "is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); if (!submitting && clients.length) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); if (!submitting && clients.length) addFiles(Array.from(event.dataTransfer.files)); }}>
         <span className="upload-icon"><Upload size={21} aria-hidden="true" /></span><h3>Arrastrá tus comprobantes acá</h3><p>o elegí archivos desde tu computadora</p>
         <input ref={input} className="sr-only" id="receipt-photos" name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={submitting || !clients.length} aria-label="Fotos de comprobantes" onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />

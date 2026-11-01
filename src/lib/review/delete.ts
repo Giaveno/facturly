@@ -4,6 +4,10 @@ import type { Db } from "@/lib/db/types";
 import type { ReceiptStorage } from "@/ports/receipt-storage";
 import { withRowLock } from "./locks";
 
+export async function enqueueReceiptCleanup(db: Db, rowId: string, storageKey: string): Promise<void> {
+  await db.insert(receiptCleanup).values({ rowId, storageKey }).onConflictDoNothing({ target: receiptCleanup.rowId });
+}
+
 export class ReceiptDeletionStateError extends Error {}
 export interface ReceiptDeletionResult { deleted: boolean; cleanup: "complete" | "pending" }
 
@@ -42,7 +46,7 @@ export async function deleteReceiptRow(db: Db, storage: ReceiptStorage, rowId: s
     if (!remainingRows.length) {
       await tx.delete(photos).where(eq(photos.id, photo.id));
       if (!(await tx.select({id: photos.id}).from(photos).where(eq(photos.storageKey, photo.storageKey)).limit(1)).length) {
-        await tx.insert(receiptCleanup).values({rowId, storageKey: photo.storageKey});
+        await enqueueReceiptCleanup(tx, rowId, photo.storageKey);
       }
       if (!(await tx.select({id: photos.id}).from(photos).where(eq(photos.batchId, photo.batchId)).limit(1)).length) {
         await tx.delete(batches).where(eq(batches.id, photo.batchId));

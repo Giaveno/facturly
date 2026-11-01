@@ -13,13 +13,14 @@ const companies = [
   { id: "preview-second", razonSocial: "Servicios del Sur", cuit: "30710145764", ptoVta: 1, condicionIva: "monotributista", delegationEnabled: false },
   { id: "preview-third", razonSocial: "Empresa con una razón social extensa para revisar el diseño", cuit: "30710145764", ptoVta: 2, condicionIva: "exento", delegationEnabled: true },
 ];
-const reviewRows = Array.from({ length: 10 }, (_, index) => ({
+const reviewRows = Array.from({ length: 11 }, (_, index) => ({
   batchId: "preview-batch", batchName: "Lote visual", rowId: `preview-row-${index}`, clientId: companies[0].id, razonSocial: companies[0].razonSocial,
   issuerCuit: companies[0].cuit, ptoVta: 3, recipientMode: "identified", recipientModeSource: "manual",
-  issuerCondition: "ri", taxRate: 21, status: "CONFIDENT", invoiceId: `preview-invoice-${index}`,
-  invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","APPROVED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED"][index], cuit: "30710145764", cuitSource: "manual",
+  issuerCondition: "ri", taxRate: 21, status: index === 10 ? "PENDING" : index === 7 ? "FAILED" : "CONFIDENT",
+  possibleDuplicate: index === 0, ocrScheduling: index === 10 ? "unscheduled" : "scheduled", invoiceId: `preview-invoice-${index}`,
+  invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","APPROVED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED","PENDING"][index], cuit: "30710145764", cuitSource: "manual",
   fields: { name: `Destinatario de prueba ${index + 1}`, date: "2026-10-28", amount: 18450000 },
-  confidence: {}, manualFields: [], blocked: false, failed: index === 7, error: null, flagged: false,
+  confidence: {}, manualFields: [], blocked: false, failed: index === 7, error: index === 7 ? "Fallo OCR sintético" : null, flagged: false,
 }));
 const batchFixtures = [
   { id: "preview-batch", name: "Lote visual", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-28T12:00:00Z", closedAt: null, closed: false, ticketCount: 10, counts: { pending: 2, reviewed: 3, processing: 1, problems: 2, rejected: 1, history: 1 } },
@@ -126,14 +127,15 @@ try {
     if (url.pathname.endsWith("/image")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="280" height="440"><rect width="280" height="440" fill="white"/><text x="20" y="40" font-family="Arial" font-size="16">COMPROBANTE SINTÉTICO</text><path d="M20 80h240M20 120h200M20 160h220M20 300h240" stroke="#d4d7dc"/><text x="20" y="340" font-size="18">TOTAL $184.500,00</text></svg>' });
     if (url.pathname === "/api/upload") {
       lastUpload = request.postDataBuffer()?.toString("utf8") ?? "";
-      return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : { error: "Error sintético de carga" } });
+      return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : uploadResponse === 503 ? { saved:true,batchId:"preview-batch",rows:[{id:"synthetic-only"}],error:"Upload was saved, but processing could not be fully scheduled." } : { error: "Error sintético de carga" } });
     }
     const action=actionResponses.get(`${request.method()} ${url.pathname}`);
     if (action) {
-      if (action.status === 200 && (url.pathname.startsWith("/api/invoices/") || request.method() === "DELETE")) {
+      if (action.status === 200 && (url.pathname.startsWith("/api/invoices/") || url.pathname.endsWith("/retry") || request.method() === "DELETE")) {
         await page.evaluate(({pathname,method}) => {
           const rows=window.__reviewRows??[];
           if(method==="DELETE")window.__reviewRows=rows.filter(row=>`/api/rows/${row.rowId}`!==pathname);
+          else if(pathname.endsWith("/retry")) { for(const row of rows)if(pathname===`/api/rows/${row.rowId}/retry`){row.status="PENDING";row.failed=false;row.error=null;row.ocrScheduling="scheduled";} }
           else for(const row of rows)if(pathname.startsWith(`/api/invoices/${row.invoiceId}/`))row.invoiceStatus=pathname.endsWith("/review")?"REVIEWED":pathname.endsWith("/reject")?"REJECTED":"APPROVED";
         },{pathname:url.pathname,method:request.method()});
       }
@@ -212,6 +214,15 @@ try {
   assert.equal(await issuer.inputValue(), companies[0].id);
   console.log("PASS file selection, removal, drag/drop, multipart contract, rejected upload retention and success reset");
 
+  await input.setInputFiles({name:"synthetic-partial.jpg",mimeType:"image/jpeg",buffer:Buffer.from("synthetic partial")});
+  uploadResponse=503;
+  await submit.click();
+  await expect(page.getByRole("status")).toContainText("La carga quedó guardada");
+  await expect(page.getByRole("link",{name:"Revisar este lote",exact:true})).toHaveAttribute("href","/review?batch=preview-batch&status=processing");
+  assert.equal(await page.locator(".file-row").count(),0);
+  assert.equal(await submit.isDisabled(),true);
+  uploadResponse=200;
+  console.log("PASS saved partial upload clears selection and links to processing recovery instead of reupload");
   await page.getByLabel("Destino de la carga").selectOption("append");
   await page.locator('select[name="batchId"]').selectOption("preview-batch");
   await input.setInputFiles({ name: "synthetic-append.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic append") });
@@ -234,6 +245,8 @@ try {
   await page.goto("http://127.0.0.1:4179/review");
   await page.getByRole("button", { name: "Editar datos", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Aprobar", exact: true }).isDisabled(), true);
+  await expect(page.getByText("Posible ticket repetido · no es un archivo idéntico",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button", {name:"Confirmar revisión",exact:true})).toBeEnabled();
   await page.getByRole("button", { name: "Editar datos", exact: true }).click();
   await page.getByLabel("Nombre o razón social", { exact: true }).fill("Borrador visual sintético");
   await page.getByRole("button", { name: /Destinatario de prueba 3/ }).click();
@@ -302,6 +315,21 @@ try {
   assert.equal(writes.filter(write => write.method === "DELETE").length, 1);
   await page.goto("http://127.0.0.1:4179/invoices");
   await expect(page.getByRole("link", { name: "Ver ticket original", exact: true })).toHaveAttribute("href", "/review?ticket=preview-row-3");
+  await page.goto("http://127.0.0.1:4179/review?status=problems&selected=preview-row-7");
+  await expect(page.getByText("Motivo: Fallo OCR sintético",{exact:true})).toBeVisible();
+  const fiscalWritesBeforeRetry=writes.filter(write=>write.path.endsWith("/approve")).length;
+  actionResponses.set("POST /api/rows/preview-row-7/retry",{status:200,json:{rowId:"preview-row-7",status:"PENDING"}});
+  await page.getByRole("button",{name:"Reintentar extracción",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Reintentar extracción",exact:true})).toHaveCount(0);
+  await page.goto("http://127.0.0.1:4179/review?status=processing&selected=preview-row-10&batch=preview-batch");
+  await expect(page.getByText(/su programación OCR está pendiente/)).toBeVisible();
+  actionResponses.set("POST /api/rows/preview-row-10/retry",{status:200,json:{rowId:"preview-row-10",status:"PENDING"}});
+  await page.getByRole("button",{name:"Recuperar procesamiento",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Recuperar procesamiento",exact:true})).toHaveCount(0);
+  assert.ok(page.url().includes("status=processing")&&page.url().includes("batch=preview-batch"));
+  assert.equal(writes.filter(write=>write.path.endsWith("/approve")).length,fiscalWritesBeforeRetry);
+  assert.equal(writes.filter(write=>write.path.endsWith("/retry")).length,2);
+  console.log("PASS nonblocking duplicate warning, OCR failure reason, exact stored-image retry, pending scheduling recovery, preserved filters and no implicit issuance");
   await page.goto("http://127.0.0.1:4179/review");
   await page.getByRole("button", { name: "Editar datos", exact: true }).waitFor();
   await page.evaluate(async () => {

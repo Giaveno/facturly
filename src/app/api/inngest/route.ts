@@ -6,6 +6,7 @@ import { inngest } from "@/lib/inngest/client";
 import { resolveInngestSigningKey } from "@/lib/inngest/config";
 import { emitBatchJob } from "@/jobs/emit";
 import { processOcrRowJob } from "@/jobs/ocr";
+import { recoverOcrDispatchesJob } from "@/jobs/ocr-recovery";
 import { recoverStuckEmissionsJob } from "@/jobs/recover";
 
 /**
@@ -21,7 +22,7 @@ import { recoverStuckEmissionsJob } from "@/jobs/recover";
  */
 const inngestHandlers = serve({
   client: inngest,
-  functions: [emitBatchJob, processOcrRowJob, recoverStuckEmissionsJob, cleanupReceiptsJob],
+  functions: [emitBatchJob, processOcrRowJob, recoverStuckEmissionsJob, cleanupReceiptsJob, recoverOcrDispatchesJob],
 });
 
 /**

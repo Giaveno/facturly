@@ -5,7 +5,9 @@ import { classifyDbError } from "@/lib/db/errors";
 import { BatchError, validateBatchName } from "@/lib/batches/batches";
 import { queueUpload } from "@/lib/pipeline/ingest";
 import { inngest } from "@/lib/inngest/client";
-import { LocalReceiptStorage } from "@/adapters/storage/local-receipt-storage";
+import { dispatchOcrRow } from "@/lib/ocr/recovery";
+import { enqueueReceiptCleanup } from "@/lib/review/delete";
+import { LocalReceiptStorage, ReceiptStorageWriteError } from "@/adapters/storage/local-receipt-storage";
 import {
   isUnauthorizedError,
   requireAccountantSession,
@@ -127,16 +129,20 @@ export async function POST(req: Request): Promise<Response> {
       }
       result = await queueUpload(clientId, guarded.images, { db }, selection);
     } catch (error) {
-      await Promise.all(stored.map((key) => storage.delete(key)));
+      if (error instanceof ReceiptStorageWriteError) stored.push(error.storageKey);
+      for (const key of stored) {
+        try { await storage.delete(key); }
+        catch { await enqueueReceiptCleanup(db, randomUUID(), key); }
+      }
       throw error;
     }
     try {
       for (const row of result.rows) {
-        await inngest.send({ name: "ocr/row.pending", data: { rowId: row.id } });
+        await dispatchOcrRow(db, row.id, event => inngest.send(event));
       }
     } catch (error) {
       console.error(`[upload] ${correlationId} dispatch failed (${errorCategory(error)})`);
-      return errorJson(503, "Upload was saved, but processing could not be fully scheduled. Contact support with the reference; do not upload it again.", correlationId);
+      return NextResponse.json({ error: "Upload was saved, but processing could not be fully scheduled. Open Review to recover scheduling; do not upload it again.", correlationId, saved: true, batchId: result.batchId, rows: result.rows }, { status: 503 });
     }
 
     return NextResponse.json(result, { status: 201 });

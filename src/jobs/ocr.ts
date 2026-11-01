@@ -31,9 +31,11 @@ export const processOcrRowJob = inngest.createFunction(
     retries: 3,
   },
   async ({ event, step }) => {
-    const rowId = event.data.rowId as string;
+    const rowId: unknown = event.data.rowId;
+    const attempt: unknown = event.data.attempt;
+    if (typeof rowId !== "string") throw new Error("Invalid OCR row id");
     const result = await step.run("process-ocr-row", () =>
-      processOcrRow(getDb(), ocrProvider, rowId, readImage),
+      processOcrRow(getDb(), ocrProvider, rowId, readImage, typeof attempt === "string" ? attempt : undefined),
     );
     return { rowId: result.id, status: result.status };
   },

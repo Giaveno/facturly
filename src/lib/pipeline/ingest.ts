@@ -8,7 +8,10 @@
  */
 
 import { selectUploadBatch, type BatchSelection } from "@/lib/batches/batches";
-import { ocrRows, photos } from "@/lib/db/schema";
+import { ocrDispatch, ocrRows, photos } from "@/lib/db/schema";
+import { rememberUploadedBytes } from "@/lib/db/upload-duplicate";
+import { sniffImageType } from "@/lib/upload/guard";
+import { BatchError } from "@/lib/batches/batches";
 import { resolveRowCuit } from "@/lib/ocr/resolve-cuit";
 import { writeAudit } from "@/lib/audit/audit";
 import {
@@ -136,7 +139,8 @@ export async function queueUpload(
     const batch = await selectUploadBatch(tx, clientId, selection);
 
     const rows: ProcessUploadResult["rows"] = [];
-    for (const { storageKey } of images) {
+    for (const { storageKey, image } of images) {
+      if (sniffImageType(image) !== null && !await rememberUploadedBytes(tx, clientId, image)) throw new BatchError(409, "Identical file already uploaded for this company");
       const [photo] = await tx
         .insert(photos)
         .values({ batchId: batch.id, storageKey })
@@ -155,6 +159,7 @@ export async function queueUpload(
         })
         .returning();
       if (!row) throw new Error("queueUpload: failed to create ocr_row");
+      await tx.insert(ocrDispatch).values({ rowId: row.id });
 
       rows.push({ id: row.id, status: "PENDING", cuit: null });
     }

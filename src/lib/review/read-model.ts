@@ -42,6 +42,8 @@ export interface ReviewRow {
   failed: boolean;
   /** The OCR failure reason, when `failed` is true. */
   error: string | null;
+  possibleDuplicate?: boolean;
+  ocrScheduling?: "unscheduled" | "scheduled" | "processing";
 }
 
 /**

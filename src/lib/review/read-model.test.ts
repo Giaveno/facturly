@@ -74,7 +74,7 @@ describe("listReviewInvoices — materializes invoices for the review page", () 
     expect(result).toMatchObject({rowId,invoiceId:initial!.invoiceId,invoiceStatus:expected,fields:initial!.fields});
     const paged = await listReviewPage(db, parseReviewQuery({ ticket: rowId }));
     expect(paged.rows).toHaveLength(1);
-    expect(paged.rows[0]).toEqual(result);
+    expect(paged.rows[0]).toEqual({ ...result, possibleDuplicate: false, ocrScheduling: "unscheduled" });
     expect(paged.counts[paged.query.status]).toBe(1);
     expect({invoices:await db.select().from(invoices),rows:await db.select().from(ocrRows),photos:await db.select().from(photos),audits:await db.select().from(auditLog)}).toEqual(before);
   });

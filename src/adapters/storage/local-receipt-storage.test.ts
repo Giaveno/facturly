@@ -17,6 +17,16 @@ describe("local receipt storage", () => {
       await expect(storage.get(key)).rejects.toThrow();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+  it("never overwrites an existing shared file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "facturly-storage-"));
+    try {
+      const storage = new LocalReceiptStorage(root);
+      const key = "550e8400-e29b-41d4-a716-446655440000.jpg";
+      await storage.put(key, new Uint8Array([1]), "image/jpeg");
+      await expect(storage.put(key, new Uint8Array([2]), "image/jpeg")).rejects.toThrow();
+      expect([...await storage.get(key)]).toEqual([1]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
   it.each(["../secret.jpg", "sub/key.jpg", "/absolute.jpg", "x.txt"])("rejects unsafe key %s", (key) => {
     expect(() => validateStorageKey(key)).toThrow();
   });

@@ -1,5 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import type { ReceiptStorage } from "@/ports/receipt-storage";
 
@@ -8,6 +7,10 @@ const TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export function validateStorageKey(key: string): void {
   if (!KEY.test(key)) throw new Error("Invalid receipt storage key");
+}
+
+export class ReceiptStorageWriteError extends Error {
+  constructor(public storageKey: string) { super("Receipt storage write failed; cleanup pending"); }
 }
 
 /** Local-only adapter. Never suitable for multi-instance or ephemeral production deployments. */
@@ -29,12 +32,14 @@ export class LocalReceiptStorage implements ReceiptStorage {
     if (!TYPES.has(contentType)) throw new Error("Unsupported receipt content type");
     const path = this.path(key);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${randomUUID()}.tmp`;
+    const file = await open(path, "wx", 0o600);
     try {
-      await writeFile(temporary, bytes, { mode: 0o600, flag: "wx" });
-      await rename(temporary, path);
+      await file.writeFile(bytes);
+      await file.close();
     } catch (error) {
-      await rm(temporary, { force: true });
+      await file.close().catch(() => {});
+      try { await rm(path, { force: true }); }
+      catch { throw new ReceiptStorageWriteError(key); }
       throw error;
     }
   }

@@ -42,6 +42,25 @@ describe("review workbench server markup (not browser verification)",()=>{
  });
  it("manual provenance does not expose original confidence",()=>{const html=render([{...row,manualFields:["name"],confidence:{name:0.79}}]);expect(html).toContain("Origen: corrección manual");expect(html).not.toMatch(/79\s*%|certeza|OCR original/);});
  it("renders actual row/issuer/image endpoint, separate actions, and no simulated receipt",()=>{const html=render([row]);expect(html).toContain("Revisión de comprobantes");expect(html).not.toContain("Revisi?n");expect(html).toContain("Actual issuer");expect(html).toContain("Real payer");expect(html).toContain("20123456786");expect(html).toContain(`/api/rows/${row.rowId}/image`);expect(html).toContain("Confirmar revisión");expect(html).toContain("Editar datos");expect(html).toContain("Aprobar");expect(html).not.toContain("SIMULADA");expect(html).not.toContain("mock-emblem");});
+ it("separates advisory ticket matches from identical-file rejection without disabling review",()=>{
+  const html=render([{...row,possibleDuplicate:true}]);
+  expect(html).toContain("Posible ticket repetido · no es un archivo idéntico");
+  expect(html).toContain("Dos ventas legítimas pueden coincidir");
+  expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Confirmar revisión<\/button>/);
+ });
+ it.each(["FAILED","PENDING"])("offers stored-image recovery for %s and exposes the problem",status=>{
+  const html=render([{...row,status,failed:status==="FAILED",error:"Synthetic OCR failure",ocrScheduling:"unscheduled"}],row.rowId);
+  expect(html).toContain(status==="FAILED"?"Reintentar extracción":"Recuperar procesamiento");
+  expect(html).toContain(status==="FAILED"?"Synthetic OCR failure":"programación OCR está pendiente");
+  expect(html).not.toContain(">Editar datos<");
+ });
+ it("does not offer OCR retry for fiscal or already scheduled rows",()=>{
+  for(const invoiceStatus of ["APPROVED","EMITTED","EMIT_ERROR","EMIT_FAILED"]){
+   const html=render([{...row,status:"FAILED",failed:true,invoiceStatus}],row.rowId);
+   expect(html).not.toContain(">Reintentar extracción<");
+  }
+  expect(render([{...row,status:"PENDING",ocrScheduling:"scheduled"}],row.rowId)).not.toContain(">Recuperar procesamiento<");
+ });
  it("renders empty state honestly",()=>{expect(render([])).toContain("No hay comprobantes para revisar");});
  it.each(["PENDING","FAILED"])("explains unfinished extraction %s and exposes no edit action",status=>{const html=render([{...row,status,failed:status==="FAILED"}],row.rowId);expect(html).not.toContain(">Editar datos<");expect(html).toContain("Actualizar estado");});
  it.each(["APPROVED","EMITTING","EMITTED","EMIT_ERROR","EMIT_FAILED","REJECTED"])("%s is read-only",invoiceStatus=>{const html=render([{...row,invoiceStatus}],row.rowId);expect(html).toContain("Edición no disponible");expect(html).not.toContain(">Editar datos<");expect(html).not.toContain(">Confirmar revisión<");});
