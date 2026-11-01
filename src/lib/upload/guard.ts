@@ -72,13 +72,7 @@ export function sniffImageType(bytes: Uint8Array): ImageKind | null {
   return null;
 }
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** True when `value` is a canonical (hyphenated) UUID v4-shaped string. */
-export function isUuid(value: string): boolean {
-  return UUID_RE.test(value);
-}
+export { isUuid } from "@/lib/uuid";
 
 /** Derives a server-side storage key from the sniffed image kind. */
 function storageKeyFor(kind: ImageKind): string {

@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { preProcessFile } from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "@/test-support/test-db";
 import { auditLog, batches, clients, invoices, ocrRows, photos } from "@/lib/db/schema";
@@ -89,6 +92,30 @@ describe("bounded review browsing", () => {
     const refreshed = await listReviewPage(handle.db, { ...next.query, selected: row.rowId });
     expect(refreshed).toMatchObject({ page: 1, selectedRowId: row.rowId });
     expect(refreshed.rows.find(item => item.rowId === row.rowId)?.fields.name).toBe("Correction");
+  });
+});
+
+describe("review query client boundary", () => {
+  it("keeps the entire static query dependency graph in browser-safe modules", () => {
+    const root = resolve("src");
+    const allowed = new Set([
+      resolve(root, "lib/review/query.ts"),
+      resolve(root, "lib/review/queue.ts"),
+      resolve(root, "lib/uuid.ts"),
+    ]);
+    const visited = new Set<string>();
+    function visit(path: string): void {
+      expect(allowed.has(path), `Unexpected client dependency: ${path}`).toBe(true);
+      if (visited.has(path)) return;
+      visited.add(path);
+      const source = readFileSync(path, "utf8");
+      for (const dependency of preProcessFile(source).importedFiles) {
+        const name = dependency.fileName;
+        expect(name.startsWith("@/") || name.startsWith("."), `Nonlocal client dependency: ${name}`).toBe(true);
+        visit(resolve(name.startsWith("@/") ? root : dirname(path), `${name.startsWith("@/") ? name.slice(2) : name}.ts`));
+      }
+    }
+    visit(resolve(root, "lib/review/query.ts"));
   });
 });
 

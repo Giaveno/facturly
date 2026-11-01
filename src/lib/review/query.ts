@@ -1,4 +1,4 @@
-import { isUuid } from "@/lib/upload/guard";
+import { isUuid } from "@/lib/uuid";
 import { reviewQueues, type ReviewQueue } from "./queue";
 export type ReviewSearchParams = Record<string, string | string[] | undefined>;
 export interface ReviewQuery {
