@@ -8,26 +8,27 @@ import { chromium, expect } from "@playwright/test";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, ".data", "visual-review");
 await mkdir(output, { recursive: true });
+const fixtureId = (group, index) => `00000000-0000-4000-8000-${String(group * 1000 + index).padStart(12, "0")}`;
 const companies = [
-  { id: "preview-company", razonSocial: "Empresa de prueba visual", cuit: "30710145764", ptoVta: 3, condicionIva: "ri", delegationEnabled: true },
-  { id: "preview-second", razonSocial: "Servicios del Sur", cuit: "30710145764", ptoVta: 1, condicionIva: "monotributista", delegationEnabled: false },
-  { id: "preview-third", razonSocial: "Empresa con una razón social extensa para revisar el diseño", cuit: "30710145764", ptoVta: 2, condicionIva: "exento", delegationEnabled: true },
+  { id: fixtureId(1, 0), razonSocial: "Empresa de prueba visual", cuit: "30710145764", ptoVta: 3, condicionIva: "ri", delegationEnabled: true },
+  { id: fixtureId(1, 1), razonSocial: "Servicios del Sur", cuit: "30710145764", ptoVta: 1, condicionIva: "monotributista", delegationEnabled: false },
+  { id: fixtureId(1, 2), razonSocial: "Empresa con una razón social extensa para revisar el diseño", cuit: "30710145764", ptoVta: 2, condicionIva: "exento", delegationEnabled: true },
 ];
 const reviewRows = Array.from({ length: 11 }, (_, index) => ({
-  batchId: "preview-batch", batchName: "Lote visual", rowId: `preview-row-${index}`, clientId: companies[0].id, razonSocial: companies[0].razonSocial,
+  batchId: fixtureId(2, 0), batchName: "Lote visual", rowId: fixtureId(3, index), clientId: companies[0].id, razonSocial: companies[0].razonSocial,
   issuerCuit: companies[0].cuit, ptoVta: 3, recipientMode: "identified", recipientModeSource: "manual",
   issuerCondition: "ri", taxRate: 21, status: index === 10 ? "PENDING" : index === 7 ? "FAILED" : "CONFIDENT",
-  possibleDuplicate: index === 0, ocrScheduling: index === 10 ? "unscheduled" : "scheduled", invoiceId: `preview-invoice-${index}`,
+  possibleDuplicate: index === 0, ocrScheduling: index === 10 ? "unscheduled" : "scheduled", invoiceId: fixtureId(4, index),
   invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","APPROVED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED","PENDING"][index], cuit: "30710145764", cuitSource: "manual",
   fields: { name: `Destinatario de prueba ${index + 1}`, date: "2026-10-28", amount: 18450000 },
   confidence: {}, manualFields: [], blocked: false, failed: index === 7, error: index === 7 ? "Fallo OCR sintético" : null, flagged: false,
 }));
 const batchFixtures = [
-  { id: "preview-batch", name: "Lote visual", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-28T12:00:00Z", closedAt: null, closed: false, ticketCount: 10, counts: { pending: 2, reviewed: 3, processing: 1, problems: 2, rejected: 1, history: 1 } },
-  { id: "preview-complete", name: "Lote terminado", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-27T12:00:00Z", closedAt: null, closed: false, ticketCount: 1, counts: { pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 1, history: 0 } },
+  { id: fixtureId(2, 0), name: "Lote visual", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-28T12:00:00Z", closedAt: null, closed: false, ticketCount: 10, counts: { pending: 2, reviewed: 3, processing: 1, problems: 2, rejected: 1, history: 1 } },
+  { id: fixtureId(2, 1), name: "Lote terminado", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-27T12:00:00Z", closedAt: null, closed: false, ticketCount: 1, counts: { pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 1, history: 0 } },
 ];
+const volumeRows = Array.from({length:62}, (_,index) => ({...reviewRows[0],rowId:fixtureId(5,index),invoiceId:fixtureId(6,index),invoiceStatus:index===61?"EMITTED":index===60?"REVIEWED":"PENDING",fields:{...reviewRows[0].fields,name:`Volumen ${index}`}}));
 const mocks = new Map([
-  ["@/lib/upload/guard", 'export const isUuid = value => value.startsWith("preview-") || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);'],
   ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)};`],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
   ["@/lib/db/client", "export const getDb = () => ({});"],
@@ -40,6 +41,7 @@ const mocks = new Map([
     export async function listReviewPage(db, input) {
       const all = window.__reviewRows ??= ${JSON.stringify(reviewRows)};
       let query = {...input};
+      if (query.invalid) return {rows:[],counts:emptyReviewCounts(),total:0,page:1,pageCount:1,query,selectedRowId:query.selected||undefined,missingTicket:false,companies:[],batches:[]};
       const original = query.ticket ? all.find(row => row.rowId === query.ticket) : null;
       if (original) query = {...query, status: reviewQueue(original), q:"", company:"", batch:"", from:"", to:""};
       const matches = all.filter(row => (!query.company || row.clientId===query.company) && (!query.batch || row.batchId===query.batch) && (!query.q || row.fields.name.toLowerCase().includes(query.q.toLowerCase())) && (!query.from || row.fields.date>=query.from) && (!query.to || row.fields.date<=query.to));
@@ -48,11 +50,11 @@ const mocks = new Map([
       const filtered = matches.filter(row => reviewQueue(row)===query.status);
       const pageCount = Math.max(1,Math.ceil(filtered.length/25));
       const page = original ? Math.floor(filtered.findIndex(row=>row.rowId===original.rowId)/25)+1 : Math.min(query.page,pageCount);
-      return {rows:filtered.slice((page-1)*25,page*25),counts,total:filtered.length,page,pageCount,query:{...query,page},selectedRowId:query.ticket||query.selected||undefined,missingTicket:!!query.ticket&&!original,companies:${JSON.stringify(companies.map(company => ({ id: company.id, name: company.razonSocial })))},batches:[{id:"preview-batch",name:"Lote visual",clientId:"preview-company"}]};
+      return {rows:filtered.slice((page-1)*25,page*25),counts,total:filtered.length,page,pageCount,query:{...query,page},selectedRowId:query.ticket||query.selected||undefined,missingTicket:!!query.ticket&&!original,companies:${JSON.stringify(companies.map(company => ({ id: company.id, name: company.razonSocial })))},batches:${JSON.stringify(batchFixtures.map(batch => ({id:batch.id,name:batch.name,clientId:batch.clientId})))}};
     }`],
-  ["@/app/(app)/review/prepare-invoice", 'export const prepareReviewInvoice = async rowId => `preview-invoice-${rowId.split("-").at(-1)}`;'],
+  ["@/app/(app)/review/prepare-invoice", `const invoices = new Map(${JSON.stringify([...reviewRows,...volumeRows].map(row => [row.rowId,row.invoiceId]))}); export const prepareReviewInvoice = async rowId => { const invoiceId = invoices.get(rowId); if (!invoiceId) throw new Error("Unknown fixture row"); return invoiceId; };`],
   ["@/lib/emission/environment", 'export const resolveArcaEnvironment = () => "homologacion";'],
-  ["@/lib/invoices/read-model", 'export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => ({ "preview-approved": "preview-row-3" }); export const listComprobanteBatches = async () => ({ "preview-approved": { id: "preview-batch", name: "Lote visual" } });'],
+  ["@/lib/invoices/read-model", `export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => (${JSON.stringify({[fixtureId(7,0)]:reviewRows[3].rowId})}); export const listComprobanteBatches = async () => (${JSON.stringify({[fixtureId(7,0)]:{id:batchFixtures[0].id,name:"Lote visual"}})});`],
   ["@/lib/invoices/reconciliation", "export const listReservedAttempts = async () => [];"],
   ["next/navigation", "export const usePathname = () => window.location.pathname; export const useRouter = () => ({ refresh() { void window.__render(); }, push(href) { history.pushState({}, '', href); void window.__render(); }, replace(href) { history.replaceState({}, '', href); void window.__render(); } });"],
   ["next/link", 'import React from "react"; export default function Link({ children, prefetch, scroll, ...props }) { return React.createElement("a", {...props,onClick(event) { if(new URL(props.href,location.href).pathname === "/review" && location.pathname === "/review") { event.preventDefault(); history.pushState({}, "", props.href); void window.__render(); } }}, children); }'],
@@ -72,8 +74,9 @@ const server = await createServer({
   plugins: [{
     name: "isolated-visual-fixtures",
     enforce: "pre",
-    resolveId(id) {
-      const exact = mocks.has(id) ? id : [...mocks.keys()].find(key => key.startsWith("@/") && path.normalize(id).replace(/\.tsx?$/, "") === path.join(root, "src", key.slice(2)));
+    resolveId(id, importer) {
+      const resolved = id.startsWith(".") && importer ? path.resolve(path.dirname(importer), id) : path.normalize(id);
+      const exact = mocks.has(id) ? id : [...mocks.keys()].find(key => key.startsWith("@/") && resolved.replace(/\.tsx?$/, "") === path.join(root, "src", key.slice(2)));
       return exact ? `\0visual:${exact}` : null;
     },
     load(id) { return id.startsWith("\0visual:") ? mocks.get(id.slice(8)) : null; },
@@ -121,13 +124,13 @@ try {
     if (request.method() !== "GET") writes.push({ path: url.pathname, method: request.method() });
     if (url.pathname === "/api/clients") return route.fulfill({ json: companies });
     if (url.pathname === "/api/comprobantes") return route.fulfill({ json: [
-      { id: "preview-approved", empresaId: companies[0].id, estado: "aprobado", cbteTipo: 1, cbteNro: 1842, cae: "12345678901234", caeVto: "20261030" },
-      { id: "preview-uncertain", empresaId: companies[0].id, estado: "incierto", errores: "Tiempo de espera agotado; verificar antes de emitir" },
+      { id: fixtureId(7,0), empresaId: companies[0].id, estado: "aprobado", cbteTipo: 1, cbteNro: 1842, cae: "12345678901234", caeVto: "20261030" },
+      { id: fixtureId(7,1), empresaId: companies[0].id, estado: "incierto", errores: "Tiempo de espera agotado; verificar antes de emitir" },
     ] });
     if (url.pathname.endsWith("/image")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="280" height="440"><rect width="280" height="440" fill="white"/><text x="20" y="40" font-family="Arial" font-size="16">COMPROBANTE SINTÉTICO</text><path d="M20 80h240M20 120h200M20 160h220M20 300h240" stroke="#d4d7dc"/><text x="20" y="340" font-size="18">TOTAL $184.500,00</text></svg>' });
     if (url.pathname === "/api/upload") {
       lastUpload = request.postDataBuffer()?.toString("utf8") ?? "";
-      return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : uploadResponse === 503 ? { saved:true,batchId:"preview-batch",rows:[{id:"synthetic-only"}],error:"Upload was saved, but processing could not be fully scheduled." } : { error: "Error sintético de carga" } });
+      return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : uploadResponse === 503 ? { saved:true,batchId:batchFixtures[0].id,rows:[{id:"synthetic-only"}],error:"Upload was saved, but processing could not be fully scheduled." } : { error: "Error sintético de carga" } });
     }
     const action=actionResponses.get(`${request.method()} ${url.pathname}`);
     if (action) {
@@ -218,20 +221,20 @@ try {
   uploadResponse=503;
   await submit.click();
   await expect(page.getByRole("status")).toContainText("La carga quedó guardada");
-  await expect(page.getByRole("link",{name:"Revisar este lote",exact:true})).toHaveAttribute("href","/review?batch=preview-batch&status=processing");
+  await expect(page.getByRole("link",{name:"Revisar este lote",exact:true})).toHaveAttribute("href",`/review?batch=${batchFixtures[0].id}&status=processing`);
   assert.equal(await page.locator(".file-row").count(),0);
   assert.equal(await submit.isDisabled(),true);
   uploadResponse=200;
   console.log("PASS saved partial upload clears selection and links to processing recovery instead of reupload");
   await page.getByLabel("Destino de la carga").selectOption("append");
-  await page.locator('select[name="batchId"]').selectOption("preview-batch");
+  await page.locator('select[name="batchId"]').selectOption(batchFixtures[0].id);
   await input.setInputFiles({ name: "synthetic-append.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic append") });
   await submit.click();
   await page.getByRole("status").filter({ hasText: "Se registraron 1 comprobante(s)" }).waitFor();
-  assert.ok(lastUpload.includes('name="batchId"') && lastUpload.includes("preview-batch"));
+  assert.ok(lastUpload.includes('name="batchId"') && lastUpload.includes(batchFixtures[0].id));
   assert.equal(lastUpload.includes('name="batchName"'), false);
   await page.goto("http://127.0.0.1:4179/batches");
-  await expect(page.getByRole("link", { name: "Revisar lote" }).first()).toHaveAttribute("href", "/review?batch=preview-batch");
+  await expect(page.getByRole("link", { name: "Revisar lote" }).first()).toHaveAttribute("href", `/review?batch=${batchFixtures[0].id}`);
   await expect(page.getByRole("button", { name: "Cerrar lote", exact: true }).first()).toBeDisabled();
   page.once("dialog", dialog => dialog.accept("Nombre visual"));
   actionResponses.set("POST /api/batches", { status: 200, json: { ok: true } });
@@ -282,7 +285,7 @@ try {
   await page.getByRole("button", { name: "Guardar correcciones", exact: true }).click();
   await expect(page.getByText("No action is executed by the isolated visual check", { exact: true })).toBeVisible();
   assert.equal(await page.getByLabel("Nombre o razón social", { exact: true }).inputValue(), "Corrección sintética");
-  actionResponses.set("POST /api/rows/preview-row-0/corrections", { status: 200, json: {} });
+  actionResponses.set(`POST /api/rows/${reviewRows[0].rowId}/corrections`, { status: 200, json: {} });
   await page.getByRole("button", { name: "Guardar correcciones", exact: true }).click();
   await expect(page.getByRole("button", { name: "Editar datos", exact: true })).toBeVisible();
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 1");
@@ -290,53 +293,52 @@ try {
   await page.getByRole("button", { name: "Confirmar revisión", exact: true }).click();
   await expect(page.getByText("No action is executed by the isolated visual check", { exact: true })).toBeVisible();
   assert.equal(await page.locator(".queue-item").count(), 2);
-  actionResponses.set("POST /api/invoices/preview-invoice-0/review", { status: 200, json: {} });
+  actionResponses.set(`POST /api/invoices/${reviewRows[0].invoiceId}/review`, { status: 200, json: {} });
   await page.getByRole("button", { name: "Confirmar revisión", exact: true }).click();
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 3");
   assert.equal(writes.some(write => write.path.endsWith("/approve")), false);
   page.once("dialog", dialog => dialog.accept("Rechazo sintético"));
-  actionResponses.set("POST /api/invoices/preview-invoice-2/reject", { status: 200, json: {} });
+  actionResponses.set(`POST /api/invoices/${reviewRows[2].invoiceId}/reject`, { status: 200, json: {} });
   await page.getByRole("button", { name: "Rechazar", exact: true }).click();
   await expect(page.getByText("No hay comprobantes para este filtro.")).toBeVisible();
   await page.getByRole("button", { name: "Rechazados", exact: true }).click();
   await expect(page.getByRole("button", { name: /Destinatario de prueba 3/ })).toBeVisible();
   await page.getByRole("button", { name: "Revisados", exact: true }).click();
   await page.getByRole("button", { name: /Destinatario de prueba 9/ }).click();
-  actionResponses.set("POST /api/invoices/preview-invoice-8/approve", { status: 200, json: {} });
+  actionResponses.set(`POST /api/invoices/${reviewRows[8].invoiceId}/approve`, { status: 200, json: {} });
   await page.getByRole("button", { name: "Aprobar", exact: true }).click();
   await page.getByRole("button", { name: "Confirmar aprobación", exact: true }).click();
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 10");
   assert.equal(writes.filter(write => write.path.endsWith("/approve")).length, 1);
-  actionResponses.set("DELETE /api/rows/preview-row-9", { status: 200, json: {cleanup:"complete"} });
+  actionResponses.set(`DELETE /api/rows/${reviewRows[9].rowId}`, { status: 200, json: {cleanup:"complete"} });
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Eliminar definitivamente", exact: true }).click();
   await expect(page.getByRole("button", { name: /Destinatario de prueba 10/ })).toHaveCount(0);
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 1");
   assert.equal(writes.filter(write => write.method === "DELETE").length, 1);
   await page.goto("http://127.0.0.1:4179/invoices");
-  await expect(page.getByRole("link", { name: "Ver ticket original", exact: true })).toHaveAttribute("href", "/review?ticket=preview-row-3");
-  await page.goto("http://127.0.0.1:4179/review?status=problems&selected=preview-row-7");
+  await expect(page.getByRole("link", { name: "Ver ticket original", exact: true })).toHaveAttribute("href", `/review?ticket=${reviewRows[3].rowId}`);
+  await page.goto(`http://127.0.0.1:4179/review?status=problems&selected=${reviewRows[7].rowId}`);
   await expect(page.getByText("Motivo: Fallo OCR sintético",{exact:true})).toBeVisible();
   const fiscalWritesBeforeRetry=writes.filter(write=>write.path.endsWith("/approve")).length;
-  actionResponses.set("POST /api/rows/preview-row-7/retry",{status:200,json:{rowId:"preview-row-7",status:"PENDING"}});
+  actionResponses.set(`POST /api/rows/${reviewRows[7].rowId}/retry`,{status:200,json:{rowId:reviewRows[7].rowId,status:"PENDING"}});
   await page.getByRole("button",{name:"Reintentar extracción",exact:true}).click();
   await expect(page.getByRole("button",{name:"Reintentar extracción",exact:true})).toHaveCount(0);
-  await page.goto("http://127.0.0.1:4179/review?status=processing&selected=preview-row-10&batch=preview-batch");
+  await page.goto(`http://127.0.0.1:4179/review?status=processing&selected=${reviewRows[10].rowId}&batch=${batchFixtures[0].id}`);
   await expect(page.getByText(/su programación OCR está pendiente/)).toBeVisible();
-  actionResponses.set("POST /api/rows/preview-row-10/retry",{status:200,json:{rowId:"preview-row-10",status:"PENDING"}});
+  actionResponses.set(`POST /api/rows/${reviewRows[10].rowId}/retry`,{status:200,json:{rowId:reviewRows[10].rowId,status:"PENDING"}});
   await page.getByRole("button",{name:"Recuperar procesamiento",exact:true}).click();
   await expect(page.getByRole("button",{name:"Recuperar procesamiento",exact:true})).toHaveCount(0);
-  assert.ok(page.url().includes("status=processing")&&page.url().includes("batch=preview-batch"));
+  assert.ok(page.url().includes("status=processing")&&page.url().includes(`batch=${batchFixtures[0].id}`));
   assert.equal(writes.filter(write=>write.path.endsWith("/approve")).length,fiscalWritesBeforeRetry);
   assert.equal(writes.filter(write=>write.path.endsWith("/retry")).length,2);
   console.log("PASS nonblocking duplicate warning, OCR failure reason, exact stored-image retry, pending scheduling recovery, preserved filters and no implicit issuance");
   await page.goto("http://127.0.0.1:4179/review");
   await page.getByRole("button", { name: "Editar datos", exact: true }).waitFor();
-  await page.evaluate(async () => {
-    const template=window.__reviewRows[0];
-    window.__reviewRows=Array.from({length:62},(_,index)=>({...template,rowId:`preview-volume-${index}`,invoiceId:`preview-volume-invoice-${index}`,invoiceStatus:index===61?"EMITTED":index===60?"REVIEWED":"PENDING",fields:{...template.fields,name:`Volumen ${index}`}}));
+  await page.evaluate(async rows => {
+    window.__reviewRows=rows;
     await window.__render();
-  });
+  }, volumeRows);
   await expect(page.getByText("60 resultados · Página 1 de 3")).toBeVisible();
   await expect(page.locator(".queue-item")).toHaveCount(25);
   await page.getByRole("link", {name:"Siguiente",exact:true}).click();
@@ -349,17 +351,17 @@ try {
   await page.goBack();
   await expect(page.getByText("60 resultados · Página 2 de 3")).toBeVisible();
   await expect(page.getByLabel("Nombre o razón social", {exact:true})).toHaveValue("Borrador de página dos");
-  actionResponses.set("POST /api/rows/preview-volume-30/corrections", {status:200,json:{}});
+  actionResponses.set(`POST /api/rows/${volumeRows[30].rowId}/corrections`, {status:200,json:{}});
   await page.getByRole("button", {name:"Guardar correcciones",exact:true}).click();
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Volumen 30");
   await expect(page.getByText("60 resultados · Página 2 de 3")).toBeVisible();
-  assert.ok(page.url().includes("page=2") && page.url().includes("selected=preview-volume-30"));
+  assert.ok(page.url().includes("page=2") && page.url().includes(`selected=${volumeRows[30].rowId}`));
   await page.getByRole("searchbox", {name:"Buscar comprobante"}).fill("Volumen 59");
   await page.getByRole("searchbox", {name:"Buscar comprobante"}).press("Enter");
   await expect(page.getByText("1 resultados · Página 1 de 1")).toBeVisible();
   await expect(page.locator(".queue-item")).toHaveCount(1);
   assert.ok(page.url().includes("q=Volumen+59"));
-  await page.evaluate(async()=>{history.pushState({},"","/review?ticket=preview-volume-61");await window.__render();});
+  await page.evaluate(async rowId=>{history.pushState({},"",`/review?ticket=${rowId}`);await window.__render();},volumeRows[61].rowId);
   await expect(page.getByText("Ticket original · solo lectura")).toBeVisible();
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Volumen 61");
   await expect(page.getByRole("button", {name:"Editar datos",exact:true})).toHaveCount(0);

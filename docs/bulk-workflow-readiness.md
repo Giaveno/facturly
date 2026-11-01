@@ -1,6 +1,6 @@
-# Bulk ticket workflow: verified locally, deployment proof pending
+# Bulk ticket workflow: local implementation and verification
 
-The review, batch, pagination, duplicate-detection and OCR-recovery changes are implemented on local chained branches. They have not been merged, published, deployed or migrated into a real database. Passing isolated checks is not production approval.
+The review, batch, pagination, duplicate-detection and OCR-recovery changes are implemented on local chained branches for local use with test data. They have not been merged, published, deployed or migrated into the user's test installation. Production infrastructure is not a prerequisite for local testing; passing isolated checks is not production approval.
 
 ## Implemented slices
 
@@ -21,7 +21,11 @@ The final verification slice also extracts the unchanged UUID validator into a b
 - Migration `0013` preserves existing batch identities and relationships. Migration `0014` preserves stored lifecycle/fiscal data and adds fingerprint claims and dispatch intents. Their snapshots and isolated migrated schema were checked. Neither migration was applied to a real installation.
 - Historical homologation evidence in `homologacion-own-cuit-result.md` is a prior single-invoice result, not an end-to-end test of this new workflow.
 
-Final combined checks observed 1,286 passing tests and two skipped tests, followed by successful nonincremental typecheck and lint (57 existing warnings). The corrected production build passed separately. The final synthetic browser run failed with a 30-second locator timeout waiting for the exact `Revisados` button at `scripts/verify-visual.mjs:253`; it must not be reported as a pass. No automatic restart followed that timeout. Earlier slice-level browser passes are historical evidence only, not final-candidate browser approval. Full evidence and pending work are recorded in `../odd/tasks/bulk-ticket-workflow.md`.
+The final local browser run passed all 27 responsive layout checks and the upload, batch, duplicate-warning, OCR-retry, pagination, history, draft and fiscal-lock interactions. It observed no live fiscal writes. The subsequent suite passed 1,286 tests with two skipped tests (146 test files passed, one skipped). Four explicit Node tests also passed. Typecheck then found two optional-regex-capture typing errors in the new runner test; those were corrected with an explicit assertion. The final continuation passed all four Node regressions, nonincremental typecheck, lint and the production build. Lint retains 57 existing warnings, with no errors. No local check remains failed or pending; the two skipped suite tests remain skipped, not counted as passes.
+
+Earlier browser failures are retained as diagnostic history, not hidden: invalid synthetic UUIDs initially broke navigation, and an importer-relative action missed the fixture mock, executing the real server action and importing Node crypto into Vite's browser context. Both fixture causes were corrected without weakening application UUID or fiscal validation. Actual RED/GREEN regressions cover valid identities, rejected invalid queries, exact ticket-to-invoice mapping and relative/alias/absolute mock resolution. The original client query import problem was corrected separately using the unchanged browser-safe UUID helper.
+
+Run the extra fixture regressions explicitly with `node --import tsx --test scripts/verify-visual.test.ts`; Vitest currently discovers only `src/**/*.test.ts`. Full evidence, including earlier failures and pending checks, is recorded in `../odd/tasks/bulk-ticket-workflow.md`.
 
 ## Deployment decisions required
 
@@ -37,6 +41,8 @@ Final combined checks observed 1,286 passing tests and two skipped tests, follow
 
 No scope here authorizes pushing branches, creating PRs, merging, changing review mode, applying live migrations, writing fiscal records or replacing deployment infrastructure.
 
-## Next action
+## Local testing and later deployment
 
-Choose the intended operating environment and receipt-storage implementation first. Then authorize the specific nonproduction deployment/migration and operational exercises. Keep real data and credentials out of test evidence.
+For local testing, use a separate test database with migrations `0013` and `0014` applied through its normal migration procedure. Start the app with `pnpm dev`; asynchronous OCR also requires the local Inngest server and the configured extraction provider. No database migration or provider/ARCA call was performed as part of these isolated checks. Do not infer that the user's test database has the schema from a successful isolated test run.
+
+Production storage selection and the operational exercises above are prerequisites for deployment or real-data readiness, not reasons to block local implementation testing. They require separate explicit authorization. Keep real data and credentials out of test evidence.
