@@ -1,3 +1,5 @@
+import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { assertSelectedPilotInvoice, PILOT_ADMISSION_MESSAGE } from "@/lib/emission/production-pilot";
 import { eq } from "drizzle-orm";
 import { invoices } from "@/lib/db/schema";
 import { tracePhase, withEmissionTrace } from "@/lib/emission/trace";
@@ -45,6 +47,10 @@ export const emitBatchJob = inngest.createFunction(
 
     }
 
+    if (resolveArcaEnvironment(process.env) === "production") {
+      if (!invoiceIds?.length) throw new Error(PILOT_ADMISSION_MESSAGE);
+      for (const invoiceId of invoiceIds) assertSelectedPilotInvoice(process.env, invoiceId);
+    }
     const ids = [...new Set(invoiceIds ?? await step.run("approved-review-ids", async () =>
       (await getDb().select({ id: invoices.id }).from(invoices).where(eq(invoices.status, "APPROVED"))).map(row => row.id),
     ))];

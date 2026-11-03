@@ -122,7 +122,7 @@ describe("primary explicit recipient flow (offline)", () => {
  it("rejects environment or persisted recipient drift before dispatch",async()=>{
   const {row,invoiceId}=await seed();const gateway=new ArcaGatewayFake();const ultimo=vi.spyOn(gateway,"ultimoAutorizado");const issue=vi.spyOn(gateway,"issueInvoice");
   await markInvoiceReviewed(db,invoiceId);await approveInvoice(db,gateway,invoiceId,undefined,undefined,"homologacion");
-  await expect(emitReviewedInvoice({db,gateway,env:{EMISSIONS_ENABLED:"true",ARCA_ENV:"homologacion"},environment:"production"},invoiceId)).rejects.toThrow(/aprobaci/);
+  await expect(emitReviewedInvoice({db,gateway,env:{EMISSIONS_ENABLED:"true",ARCA_ENV:"homologacion"},environment:"production"},invoiceId)).rejects.toThrow("El ambiente ARCA de la dependencia no coincide con ARCA_ENV.");
   await db.update(ocrRows).set({recipientMode:"identified"}).where(eq(ocrRows.id,row.id));
   await expect(emitReviewedInvoice({db,gateway,env:{EMISSIONS_ENABLED:"true",ARCA_ENV:"homologacion"},environment:"homologacion"},invoiceId)).rejects.toThrow(/aprobaci/);
   expect(ultimo).not.toHaveBeenCalled();expect(issue).not.toHaveBeenCalled();

@@ -42,22 +42,16 @@ describe("recoverStuckEmissionsJob — scheduled recovery wiring (C2)", () => {
   });
 
   it.each([undefined, "false", "", "1", "yes"])(
-    "skips without dependencies when EMISSIONS_ENABLED is %s",
+    "recovers read-only when EMISSIONS_ENABLED is %s",
     async (value) => {
       vi.stubEnv("EMISSIONS_ENABLED", value);
       const { fn } = recoverStuckEmissionsJob as unknown as JobLike;
       const step = { run: vi.fn(async (_id: string, run: () => unknown) => run()) };
 
-      await expect(fn({ step })).resolves.toEqual({
-        recovered: 0,
-        skipped: true,
-        reason: "emissions-disabled",
-      });
-
-      expect(getDb).not.toHaveBeenCalled();
-      expect(buildArcaGateway).not.toHaveBeenCalled();
-      expect(recoverStuckEmissions).not.toHaveBeenCalled();
-      expect(step.run).not.toHaveBeenCalled();
+      vi.mocked(recoverStuckEmissions).mockResolvedValue([]);
+      await expect(fn({ step })).resolves.toEqual({ recovered: 0, rejected: 0, blocked: 0 });
+      expect(recoverStuckEmissions).toHaveBeenCalledWith(expect.objectContaining({ emissionsEnabled: false }));
+      expect(step.run).toHaveBeenCalledWith("recover-stuck", expect.any(Function));
     },
   );
 

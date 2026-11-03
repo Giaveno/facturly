@@ -326,9 +326,7 @@ export async function emitBatch(
 
 /** Recovery consults each pinned reservation; it never sends FECAESolicitar. */
 export async function recoverStuckEmissions(deps: EmissionDeps): Promise<EmissionBatchResult[]> {
-  if (!deps.emissionsEnabled) throw new EmissionDisabledError();
   const env = deps.env ?? process.env;
-  assertEmissionConfiguration(env);
   const { recoverCanonicalSeries } = await import("./review-emission-service");
   return recoverCanonicalSeries({ db: deps.db, gateway: deps.gateway, env, environment: deps.environment, uncertainGraceMs: deps.uncertainGraceMs });
 }

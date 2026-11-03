@@ -1,3 +1,4 @@
+import { WSAA_HOMOLOGACION_URL, WSAA_PRODUCTION_URL, WSFE_HOMOLOGACION_URL, WSFE_PRODUCTION_URL, PADRON_HOMOLOGACION_URL, PADRON_PRODUCTION_URL } from "./constants";
 import { ArcaQueryError } from "./query-diagnostics";
 import { describe, it, expect } from "vitest";
 import { ArcaGatewayProd, createArcaGatewayProd, certFingerprint } from "./arca-gateway.prod";
@@ -454,12 +455,17 @@ describe("arca-gateway.prod — factory", () => {
 </soapenv:Envelope>`;
   }
 
-  it("composes WSAA + WSFEv1 + Padrón + TaCache behind the ArcaGateway port", async () => {
+  it.each([
+    { environment: "homologacion", enabled: "true" },
+    { environment: "homologacion", enabled: "false" },
+    { environment: "production", enabled: "false" },
+  ])("composes read-only WSAA + Padrón with $environment and switch $enabled", async ({ environment, enabled }) => {
+    const production = environment === "production";
     const gateway = createArcaGatewayProd({
       credentials: { certPem: FIXTURE.certPem, keyPem: FIXTURE.keyPem },
-      wsaaUrl: "https://wsaa.example",
-      wsfeUrl: "https://wsfe.example",
-      padronUrl: "https://padron.example",
+      wsaaUrl: production ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL,
+      wsfeUrl: production ? WSFE_PRODUCTION_URL : WSFE_HOMOLOGACION_URL,
+      padronUrl: production ? PADRON_PRODUCTION_URL : PADRON_HOMOLOGACION_URL,
       transport: {
         async post(_url, body) {
           if (body.includes("<wsaa:loginCms>")) return loginCmsResponse();
@@ -467,11 +473,80 @@ describe("arca-gateway.prod — factory", () => {
         },
       },
       taStore: inMemoryStore(),
-      emissionsEnabled: true,
-      env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" },
+      emissionsEnabled: enabled === "true",
+      env: { EMISSIONS_ENABLED: enabled, ARCA_ENV: environment },
     });
     const condicion = await gateway.getIvaCondition("20123456786", "30710145764");
     expect(condicion).toBe("ri");
+  });
+
+  it.each(["homologacion", "production"])("constructs a read-only %s gateway with issuance disabled and no credential or network access", environment => {
+    let credentials = 0;
+    let requests = 0;
+    const production = environment === "production";
+    const gateway = createArcaGatewayProd({
+      credentials: async () => { credentials++; throw new Error("must not read credentials"); },
+      wsaaUrl: production ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL,
+      wsfeUrl: production ? WSFE_PRODUCTION_URL : WSFE_HOMOLOGACION_URL,
+      padronUrl: production ? PADRON_PRODUCTION_URL : PADRON_HOMOLOGACION_URL,
+      transport: { async post() { requests++; throw new Error("must not dispatch"); } },
+      taStore: inMemoryStore(),
+      env: { ARCA_ENV: environment, EMISSIONS_ENABLED: "false" },
+    });
+    expect(gateway.consultInvoice).toBeTypeOf("function");
+    expect(credentials).toBe(0);
+    expect(requests).toBe(0);
+  });
+
+  it.each([
+    [WSAA_PRODUCTION_URL, WSFE_HOMOLOGACION_URL, PADRON_HOMOLOGACION_URL],
+    [WSAA_HOMOLOGACION_URL, WSFE_PRODUCTION_URL, PADRON_HOMOLOGACION_URL],
+    [WSAA_HOMOLOGACION_URL, WSFE_HOMOLOGACION_URL, PADRON_PRODUCTION_URL],
+    ["https://wsaa.example", WSFE_HOMOLOGACION_URL, PADRON_HOMOLOGACION_URL],
+  ])("rejects mismatched or unofficial endpoints before credentials (%s, %s, %s)", (wsaaUrl, wsfeUrl, padronUrl) => {
+    let reads = 0;
+    expect(() => createArcaGatewayProd({
+      credentials: async () => { reads++; throw new Error("must not read"); },
+      wsaaUrl, wsfeUrl, padronUrl,
+      transport: { async post() { throw new Error("must not dispatch"); } },
+      taStore: inMemoryStore(),
+      env: { ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "true" },
+    })).toThrow("Los endpoints ARCA no coinciden con ARCA_ENV.");
+    expect(reads).toBe(0);
+  });
+
+  it("rejects an explicit dependency environment mismatch even with issuance disabled", () => {
+    expect(() => new ArcaGatewayProd({
+      taCache: { async get() { throw new Error("must not read"); }, async evict() {} },
+      wsfe: new WsfeClient({ url: "offline", transport: wsfeTransport().transport }),
+      padron: new PadronA5Client({ url: "offline", transport: padronTransport().transport }),
+      environment: "production",
+      env: { ARCA_ENV: "homologacion" },
+    })).toThrow("El ambiente ARCA de la dependencia no coincide con ARCA_ENV.");
+  });
+
+  it("does not admit direct production requests even with a selected ticket and enabled switch", async () => {
+    let reads = 0;
+    const gateway = new ArcaGatewayProd({
+      taCache: { async get() { reads++; throw new Error("must not acquire TA"); }, async evict() {} },
+      wsfe: new WsfeClient({ url: "offline", transport: wsfeTransport().transport }),
+      padron: new PadronA5Client({ url: "offline", transport: padronTransport().transport }),
+      emissionsEnabled: true,
+      environment: "production",
+      env: { ARCA_ENV: "production", EMISSIONS_ENABLED: "true", ARCA_PRODUCTION_PILOT_INVOICE_ID: "selected-offline-ticket" },
+    });
+    await expect(gateway.issueInvoice({ ...REQ, cbteTipo: 11, importeIva: 0 })).rejects.toThrow("El piloto productivo requiere el ticket revisado seleccionado.");
+    expect(reads).toBe(0);
+  });
+
+  it("rejects an enabled dependency override when the configured switch is off", () => {
+    expect(() => new ArcaGatewayProd({
+      taCache: { async get() { throw new Error("must not acquire TA"); }, async evict() {} },
+      wsfe: new WsfeClient({ url: "offline", transport: wsfeTransport().transport }),
+      padron: new PadronA5Client({ url: "offline", transport: padronTransport().transport }),
+      emissionsEnabled: true,
+      env: { ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "false" },
+    })).toThrow("El switch de emisión de la dependencia no coincide con EMISSIONS_ENABLED.");
   });
 
   it("computes a stable cert fingerprint for cache scoping", () => {

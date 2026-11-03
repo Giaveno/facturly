@@ -1,3 +1,6 @@
+import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { PILOT_ADMISSION_MESSAGE } from "@/lib/emission/production-pilot";
+
 /**
  * Emission master kill switch.
  *
@@ -21,7 +24,7 @@ export const EMISSION_DISABLED_MESSAGE = "La emisión está deshabilitada en est
 export const EMISSION_HOMOLOGATION_REQUIRED_MESSAGE = EMISSION_DISABLED_MESSAGE;
 
 export class EmissionConfigurationError extends Error {
-  readonly code: "EMISSIONS_DISABLED" | "EMISSIONS_HOMOLOGATION_REQUIRED";
+  readonly code: "EMISSIONS_DISABLED" | "EMISSIONS_HOMOLOGATION_REQUIRED" | "EMISSIONS_PILOT_REQUIRED";
   readonly status = 503;
   readonly publicMessage: string;
   constructor(message: string, code: EmissionConfigurationError["code"]) {
@@ -41,7 +44,9 @@ export class EmissionDisabledError extends EmissionConfigurationError {
 
 export function assertEmissionConfiguration(env: Record<string, string | undefined> = process.env): void {
   if (!readEmissionsEnabled(env)) throw new EmissionDisabledError();
-  if (env.ARCA_ENV !== "homologacion") {
-    throw new EmissionConfigurationError(EMISSION_HOMOLOGATION_REQUIRED_MESSAGE, "EMISSIONS_HOMOLOGATION_REQUIRED");
+  const environment = resolveArcaEnvironment(env);
+  if (env.ARCA_ENV === undefined) throw new EmissionConfigurationError(EMISSION_HOMOLOGATION_REQUIRED_MESSAGE, "EMISSIONS_HOMOLOGATION_REQUIRED");
+  if (environment === "production" && (!env.ARCA_PRODUCTION_PILOT_INVOICE_ID || env.ARCA_PRODUCTION_PILOT_INVOICE_ID.trim() !== env.ARCA_PRODUCTION_PILOT_INVOICE_ID)) {
+    throw new EmissionConfigurationError(PILOT_ADMISSION_MESSAGE, "EMISSIONS_PILOT_REQUIRED");
   }
 }

@@ -1,3 +1,4 @@
+import { assertPilotApprovalSnapshot, PilotApprovalError } from "@/lib/emission/production-pilot";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
@@ -71,8 +72,10 @@ export async function POST(
   try { const body = await req.json(); expected = parseApprovalSnapshot(body?.expected); }
   catch { return errorJson(400,"Se requiere confirmar los datos actuales del comprobante.",correlationId); }
   try {
+    const environment = resolveArcaEnvironment(process.env);
+    if (environment === "production") assertPilotApprovalSnapshot(expected, process.env, id);
     const db = getDb();
-    const approved = await approveInvoice(db, buildArcaGateway(db), id, undefined, expected, resolveArcaEnvironment(process.env));
+    const approved = await approveInvoice(db, buildArcaGateway(db), id, undefined, expected, environment);
     // C4: trigger the (async) emission of the just-approved invoice. The
     // idempotencyKey = invoiceId so a duplicate event is deduped by Inngest.
     await inngest.send({
@@ -81,6 +84,7 @@ export async function POST(
     });
     return NextResponse.json({ id: approved.id, status: approved.status });
   } catch (err) {
+    if (err instanceof PilotApprovalError) return errorJson(409, err.message, correlationId);
     if (err instanceof EmissionConfigurationError) {
       return NextResponse.json({ error: err.publicMessage, correlationId, code: err.code, status: "deshabilitada" }, { status: err.status });
     }

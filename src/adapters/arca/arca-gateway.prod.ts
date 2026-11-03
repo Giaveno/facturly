@@ -33,7 +33,7 @@ import { PadronA5Client } from "./padron";
 import { type TaCache, type TaCacheStore } from "./ta-cache";
 import { type WsaaCredentialsProvider, type WsaaTa } from "./wsaa";
 import { createCredentialTaCache } from "./credential-ta-cache";
-import { ARCA_SERVICE_PADRON, ARCA_SERVICE_WSFE } from "./constants";
+import { ARCA_SERVICE_PADRON, ARCA_SERVICE_WSFE, WSAA_HOMOLOGACION_URL, WSAA_PRODUCTION_URL, WSFE_HOMOLOGACION_URL, WSFE_PRODUCTION_URL, PADRON_HOMOLOGACION_URL, PADRON_PRODUCTION_URL } from "./constants";
 import type { HttpTransport } from "./http";
 import {
   ArcaAuthError,
@@ -43,7 +43,8 @@ import {
 } from "./errors";
 import { createConsoleLogger, noopLogger, noopMetrics, type ArcaLogger, type ArcaMetrics } from "./logger";
 import { assertEmissionConfiguration, readEmissionsEnabled } from "./emissions";
-import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { resolveArcaEnvironment, registerGatewayEnvironment } from "@/lib/emission/environment";
+import { assertReviewedPilotRequest } from "@/lib/emission/production-pilot";
 import { ArcaQueryError } from "./query-diagnostics";
 
 export interface ArcaGatewayProdOptions {
@@ -66,28 +67,24 @@ export class ArcaGatewayProd implements ArcaGateway {
   private readonly metrics: ArcaMetrics;
   private readonly emissionsEnabled: boolean;
   private readonly environment: "production" | "homologacion";
+  private readonly env: Record<string, string | undefined>;
 
   constructor(options: ArcaGatewayProdOptions) {
+    const environment = options.env ? resolveArcaEnvironment(options.env) : options.environment ?? "homologacion";
+    if (options.environment && options.environment !== environment) throw new Error("El ambiente ARCA de la dependencia no coincide con ARCA_ENV.");
     const emissionsEnabled = options.emissionsEnabled ?? false;
-    if (emissionsEnabled) {
-      if (options.environment === "production") {
-        // Explicit production construction must fail closed before any
-        // gateway operation. Keep the dedicated configuration error/message.
-        assertEmissionConfiguration({
-          EMISSIONS_ENABLED: "true",
-          ARCA_ENV: options.environment,
-        });
-      } else if (options.env) {
-        assertEmissionConfiguration(options.env);
-      }
-    }
+    const env = { ...(options.env ?? { ARCA_ENV: environment, EMISSIONS_ENABLED: String(emissionsEnabled) }) };
+    if (options.env && emissionsEnabled !== readEmissionsEnabled(options.env)) throw new Error("El switch de emisión de la dependencia no coincide con EMISSIONS_ENABLED.");
+    if (emissionsEnabled) assertEmissionConfiguration(env);
     this.taCache = options.taCache;
     this.wsfe = options.wsfe;
     this.padron = options.padron;
     this.logger = options.logger ?? noopLogger;
     this.metrics = options.metrics ?? noopMetrics;
     this.emissionsEnabled = emissionsEnabled;
-    this.environment = options.environment ?? "homologacion";
+    this.environment = environment;
+    this.env = env;
+    registerGatewayEnvironment(this, environment);
   }
 
   async getIvaCondition(
@@ -116,7 +113,8 @@ export class ArcaGatewayProd implements ArcaGateway {
 
   async issueInvoice(req: FECAEReq, beforeDispatch?: () => Promise<void>, onDispatched?: () => void): Promise<IssueInvoiceResult> {
     if (!this.emissionsEnabled) assertEmissionConfiguration({ EMISSIONS_ENABLED: "false", ARCA_ENV: this.environment });
-    if (this.environment !== "homologacion") assertEmissionConfiguration({ EMISSIONS_ENABLED: "true", ARCA_ENV: this.environment });
+    assertEmissionConfiguration(this.env);
+    if (this.environment === "production") assertReviewedPilotRequest(req, this.env);
     // The caller owns a durable environment/series claim and reservation.
     // A unique row alone does not serialize dispatch of an existing reservation.
     // An issuance is never retried, even after an authentication error.
@@ -268,7 +266,13 @@ export function createArcaGatewayProd(
   config: ArcaGatewayProdConfig,
 ): ArcaGateway {
   const env = config.env ?? process.env;
-  assertEmissionConfiguration(env);
+  const environment = resolveArcaEnvironment(env);
+  const production = environment === "production";
+  if (config.wsaaUrl !== (production ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL) ||
+      config.wsfeUrl !== (production ? WSFE_PRODUCTION_URL : WSFE_HOMOLOGACION_URL) ||
+      config.padronUrl !== (production ? PADRON_PRODUCTION_URL : PADRON_HOMOLOGACION_URL)) {
+    throw new Error("Los endpoints ARCA no coinciden con ARCA_ENV.");
+  }
   const clock = config.clock ?? (() => new Date());
   const logger = config.logger ?? createConsoleLogger();
   const metrics = config.metrics ?? noopMetrics;

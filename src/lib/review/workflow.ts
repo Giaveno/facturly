@@ -24,6 +24,7 @@ import {
 } from "@/lib/db/schema";
 import { withRowLock, withInvoiceLock } from "./locks";
 import { createApprovalSnapshot, matchesApprovalSnapshot, type ApprovalSnapshot } from "@/domain/approval-snapshot";
+import { assertPilotApprovalSnapshot, PilotApprovalError } from "@/lib/emission/production-pilot";
 import { resolveArcaEnvironment } from "@/lib/emission/environment";
 import { CorrectionValidationError, validateCorrections } from "@/domain/receipt";
 import { invoiceStatusForRow } from "@/domain/emission";
@@ -200,6 +201,15 @@ async function approveInvoiceLocked(
   environment = resolveArcaEnvironment(process.env),
 ): Promise<typeof invoices.$inferSelect> {
   const { invoice, row, client } = await loadInvoiceContext(db, invoiceId);
+  if (environment === "production") {
+    try { assertPilotApprovalSnapshot(createApprovalSnapshot(row, client, environment), process.env, invoiceId); }
+    catch (error) {
+      if (!(error instanceof PilotApprovalError)) throw error;
+      const stateError = new InvoiceStateError(invoiceId, invoice.status, "approve", error.message);
+      stateError.publicMessage = error.message;
+      throw stateError;
+    }
+  }
   // Approval is a durable work decision, not a second fiscal state machine.
   // Re-delivery must retain the original fiscal date and immutable approval.
   if (invoice.status === "APPROVED") {

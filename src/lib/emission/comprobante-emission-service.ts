@@ -9,7 +9,8 @@ import { assertEmissionConfiguration, EmissionConfigurationError, EmissionDisabl
 import { comprobantes, clients, emissionSeriesClaims, issuedInvoices } from "@/lib/db/schema";
 import type { Db } from "@/lib/db/types";
 import type { ArcaGateway, FECAEReq, IssueInvoiceResult } from "@/ports/arca-gateway";
-import { resolveArcaEnvironment } from "./environment";
+import { resolveEmissionEnvironment, assertGatewayEnvironment } from "./environment";
+import { assertReviewedPilotInput, admitReviewedPilotRequest } from "./production-pilot";
 import { acquireExpiredSeriesClaim, acquireSeriesClaim, finishSeriesClaim, ownsSeriesClaim, reconcileSeriesClaim, SERIES_LEASE_MS, seriesKey } from "./series-claim";
 import { arcaTimeouts } from "@/adapters/arca/timeouts";
 import { creditNoteTypeFor, isCreditNoteCbteTipo, type InvoiceCbteTipo } from "@/domain/policy";
@@ -265,8 +266,9 @@ export interface SeriesRecoveryInput {
  * generation. This function never calls FECAESolicitar.
  */
 export async function recoverSeriesClaim(deps: ComprobanteEmissionDeps, input: SeriesRecoveryInput): Promise<void> {
-  if (deps.env) assertEmissionConfiguration(deps.env);
-  else if (input.environment === "produccion") assertEmissionConfiguration({ EMISSIONS_ENABLED: "true", ARCA_ENV: "production" });
+  const configured = resolveEmissionEnvironment(deps.env ?? process.env, deps.environment);
+  assertGatewayEnvironment(deps.gateway, configured);
+  if ((input.environment === "produccion" ? "production" : input.environment) !== configured) throw new Error("El ambiente ARCA de la dependencia no coincide con ARCA_ENV.");
   const expectedKey = seriesKey(input.environment, input.emisorCuit, input.ptoVta, input.cbteTipo);
   if (input.key !== expectedKey) throw new ComprobanteEmissionError("La clave de recuperación no coincide con la serie solicitada.");
   const observed = await claimFor(deps.db, input.key);
@@ -296,9 +298,10 @@ export async function recoverSeriesClaim(deps: ComprobanteEmissionDeps, input: S
 }
 /** Verify one reserved comprobante. This path never sends FECAESolicitar. */
 export async function verifyComprobante(deps: ComprobanteEmissionDeps, id: string, empresaId: string): Promise<ComprobanteEmissionResult> {
-  const environment = resolveArcaEnvironment(deps.env ?? process.env);
-  if (environment !== "homologacion") throw new ComprobanteEmissionError("La verificación solo está habilitada en homologación.");
-  const [row] = await deps.db.select().from(comprobantes).where(and(eq(comprobantes.id, id), eq(comprobantes.empresaId, empresaId), eq(comprobantes.ambiente, "homologacion")));
+  const environment = resolveEmissionEnvironment(deps.env ?? process.env, deps.environment);
+  assertGatewayEnvironment(deps.gateway, environment);
+  const storedEnvironment = environment === "production" ? "produccion" : environment;
+  const [row] = await deps.db.select().from(comprobantes).where(and(eq(comprobantes.id, id), eq(comprobantes.empresaId, empresaId), eq(comprobantes.ambiente, storedEnvironment)));
   if (!row) throw new ComprobanteEmissionError("No se encontró el comprobante de esta empresa.");
   if (row.estado !== "incierto" && row.estado !== "pendiente") return resultFromRow(row, false);
   const key = seriesKey(row.ambiente, row.emisorCuit, row.ptoVta, row.cbteTipo);
@@ -318,7 +321,7 @@ export async function verifyComprobante(deps: ComprobanteEmissionDeps, id: strin
     await reconcileOrphans(deps.db, deps, key, row.ambiente, row.emisorCuit, row.ptoVta, row.cbteTipo, row.id);
     const legacyReservations = await deps.db.select({ id: issuedInvoices.id }).from(issuedInvoices).where(and(
       eq(issuedInvoices.cuit, row.emisorCuit), eq(issuedInvoices.ptoVta, row.ptoVta), eq(issuedInvoices.cbteTipo, row.cbteTipo),
-      isNull(issuedInvoices.cae), or(eq(issuedInvoices.environment, "homologacion"), isNull(issuedInvoices.environment)),
+      isNull(issuedInvoices.cae), or(eq(issuedInvoices.environment, environment), isNull(issuedInvoices.environment)),
     ));
     resolved = legacyReservations.length === 0 && (await readOrphans(deps.db, key, row.ambiente, row.emisorCuit, row.ptoVta, row.cbteTipo)).length === 0;
     const [updated] = await deps.db.select().from(comprobantes).where(and(eq(comprobantes.id, id), eq(comprobantes.empresaId, empresaId)));
@@ -339,7 +342,9 @@ async function persistById(db: Db, key: string, id: string, patch: Partial<typeo
 async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: ComprobanteEmissionInput): Promise<ComprobanteEmissionResult> {
   const env = deps.env ?? process.env;
   assertEmissionConfiguration(env);
-  const configuredEnvironment = deps.environment ?? resolveArcaEnvironment(env ?? { ARCA_ENV: "homologacion" });
+  const configuredEnvironment = resolveEmissionEnvironment(env, deps.environment);
+  assertGatewayEnvironment(deps.gateway, configuredEnvironment);
+  if (configuredEnvironment === "production") assertReviewedPilotInput(input, env);
   const environment: ComprobanteAmbiente = configuredEnvironment === "production" ? "produccion" : configuredEnvironment;
   const now = deps.now ?? (() => new Date());
   tracePhase("validation");
@@ -437,7 +442,9 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
         throw new ComprobanteEmissionError(EMISSION_UNCERTAIN_REASON);
       }
       tracePhase("preparation");
-      const result = await deps.gateway.issueInvoice(comprobanteToFecaReq(reserved, creditAssociation), async () => {
+      const request = comprobanteToFecaReq(reserved, creditAssociation);
+      if (configuredEnvironment === "production") admitReviewedPilotRequest(request, input, env);
+      const result = await deps.gateway.issueInvoice(request, async () => {
         if (!await ownsSeriesClaim(deps.db, key, owner)) {
           throw new ComprobanteEmissionError("La reserva perdió el lock de la serie; requiere verificación manual.");
         }

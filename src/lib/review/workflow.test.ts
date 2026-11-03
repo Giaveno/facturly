@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "@/test-support/test-db";
 import {
@@ -90,6 +90,22 @@ describe("review workflow — invoice status machine (server-side)", () => {
       .returning();
     return row!.id;
   }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("blocks unsupported production approval before mutation or registry consultation", async () => {
+    const rowId = await seedRow("CORRECTED", "30710145764");
+    const inv = await materializeInvoice(db, rowId);
+    await markInvoiceReviewed(db, inv.id);
+    vi.stubEnv("ARCA_PRODUCTION_PILOT_INVOICE_ID", inv.id);
+    const before = await loadInvoiceContext(db, inv.id);
+    const audits = await db.select().from(auditLog);
+    const lookup = vi.spyOn(gateway, "getIvaCondition");
+    await expect(approveInvoice(db, gateway, inv.id, () => FIXED_DATE, undefined, "production")).rejects.toMatchObject({ publicMessage: "El piloto productivo solo admite Factura C, monotributista, ARS y consumidor final." });
+    expect(await loadInvoiceContext(db, inv.id)).toEqual(before);
+    expect(await db.select().from(auditLog)).toEqual(audits);
+    expect(lookup).not.toHaveBeenCalled(); lookup.mockRestore();
+  });
 
   it("review preview matches the actual approved CF request fiscal values", async () => {
     const rowId = await seedRow("CORRECTED", null);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/emission/review-emission-service", () => ({ emitReviewedBatch: vi.fn() }));
 vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ getDb: vi.fn() }));
@@ -11,6 +11,13 @@ import { emitBatchJob } from "./emit";
 const runJob = () => (emitBatchJob as unknown as { fn: (ctx: unknown) => Promise<unknown> }).fn({
   event: { data: { invoiceIds: ["invoice-1"] } },
   step: { run: async (_id: string, run: () => unknown) => run() },
+});
+afterEach(() => vi.unstubAllEnvs());
+it("rejects a delayed production event for an unselected ticket before constructing dependencies", async () => {
+  vi.clearAllMocks(); vi.mocked(readEmissionsEnabled).mockReturnValue(true);
+  vi.stubEnv("ARCA_ENV", "production"); vi.stubEnv("ARCA_PRODUCTION_PILOT_INVOICE_ID", "other-ticket");
+  await expect(runJob()).rejects.toThrow("El piloto productivo requiere el ticket revisado seleccionado.");
+  expect(buildArcaGateway).not.toHaveBeenCalled(); expect(emitReviewedBatch).not.toHaveBeenCalled();
 });
 describe("emission job truthful safe summary", () => {
   beforeEach(() => vi.resetAllMocks());

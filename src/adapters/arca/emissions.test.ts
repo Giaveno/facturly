@@ -26,6 +26,10 @@ describe("emissions — readEmissionsEnabled", () => {
     else expect(() => assertEmissionConfiguration(env)).toThrow(errorType);
   });
 
+  it("still requires an explicit environment for issuance even though absent application env defaults to homologation", () => {
+    expect(() => assertEmissionConfiguration({ EMISSIONS_ENABLED: "true" })).toThrow("La emisión está deshabilitada en este servidor (configuración)");
+  });
+
   it("uses the exact public disabled message", () => {
     expect(() => assertEmissionConfiguration({})).toThrow("La emisión está deshabilitada en este servidor (configuración)");
   });
