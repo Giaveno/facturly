@@ -97,6 +97,24 @@ Across 28 explicit-homologation cases, 26 serialized results/state traces/reques
 
 These are bounded local checks for S2–S5, with S1/S4 isolation preserved and no S6 provider changes. The full offline suite and independent verification remain T4 responsibilities. No production readiness or issuance authorization follows from this evidence.
 
+## T5: bounded production WSAA acquisition (S4, S7)
+
+Production WSAA acquisition now allows 30,000 ms instead of 8,000 ms, so the outer acquisition deadline no longer expires before the existing 20–25 second transport budgets. Production HTTP remains 20,000 ms; official homologation retains 25,000 ms HTTP and 30,000 ms acquisition. The 65,000 ms query budget, 70,000 ms UI budget and fiscal uncertain-outcome grace are unchanged. This does not add retries, eviction, forced login, identity changes or issuance permission.
+
+Deterministic offline tests exercise a production acquisition completing at 20 seconds, durable-store reuse without another login, failure at exactly 30 seconds, and late read/transport completion without a new transport call or cache write. Existing certificate/endpoint/service identity, retry cleanup and hung-write tests remain covered. The synthetic `https://homologacion.example` fixture is not the official homologation endpoint and follows the production timeout branch; its old 8.1-second expectations were deliberately updated. The official homologation test still remains pending at 29,999 ms and times out at 30,000 ms.
+
+The focused command was run before and after the source change:
+
+```sh
+pnpm exec vitest run --config vitest.offline.config.ts --configLoader runner src/adapters/arca/timeouts.test.ts src/adapters/arca/credential-ta-cache.test.ts src/lib/credentials/connection-check.test.ts src/lib/clients/points-of-sale.test.ts src/lib/emission/comprobante-emission-service.test.ts
+```
+
+RED exited 1: 8 failed, 85 passed across five files. The intended early deadline also produced one unhandled assertion rejection in the new success test; its promise observation was corrected without weakening the success assertion. GREEN exited 0: 93 passed across five files, with no such warning/error. Both runs had an explicit 30-second command timeout. `pnpm exec tsc --noEmit --incremental false` exited 0 with empty output.
+
+One temporary-free Node heredoc transpiled `git show HEAD:src/adapters/arca/timeouts.ts` and the changed file in memory using installed TypeScript. It compared eight environment inputs spanning both helper branches, including fallback inputs, and every exported constant. Exit 0, empty stderr; the exact final stdout line was `PASS: all callMs unchanged; homologacion full tuple and all exported constants unchanged; only fallback/production acquisitionMs 8000 -> 30000.` This preserves the shared HTTP-budget inputs used by gateway transport and uncertain-grace calculation; no history-dependent test was committed.
+
+No ARCA call, credential/environment-file read, live database access, runtime startup, build, browser check or issuance was performed. The previous remote timeout does not establish that a longer acquisition deadline will fix credentials, delegation or network connectivity. Full-suite execution and independent verification remain parent-owned; these focused offline results are not live-readiness evidence.
+
 Focused T2 checks use the same offline runner, for example:
 
 ```sh

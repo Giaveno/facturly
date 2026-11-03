@@ -62,8 +62,10 @@ it("expires hung persistence without poisoning retries or releasing their newer 
     .mockImplementationOnce(() => new Promise(resolve => { releaseNew = resolve; }));
   const post = vi.fn();
   const cache = createCredentialTaCache({ credentials, url: "https://homologacion.example", transport: { post }, store: { get, put: async () => {} } });
-  const expired = expect(cache.get("wsfe")).rejects.toThrow("timed out");
-  await vi.advanceTimersByTimeAsync(8100); await expired;
+  let finished = false;
+  const expired = expect(cache.get("wsfe").finally(() => { finished = true; })).rejects.toMatchObject({ diagnostic: { stage: "wsaa", category: "timeout" } });
+  await vi.advanceTimersByTimeAsync(29999); expect(finished).toBe(false);
+  await vi.advanceTimersByTimeAsync(1); await expired;
   const retry = cache.get("wsfe"); await vi.advanceTimersByTimeAsync(0);
   // The old persistence call resumes after its deadline and must not start LoginCms.
   releaseOld(null); await vi.advanceTimersByTimeAsync(0);
@@ -81,15 +83,62 @@ it("also releases an identity when a cache write never settles", async () => {
   const config = { credentials, url: "https://homologacion.example", transport: { post }, store: { get: async () => null, put } };
   const cache = createCredentialTaCache(config);
   const expired = expect(cache.get("wsfe")).rejects.toThrow("timed out");
-  await vi.advanceTimersByTimeAsync(8100); await expired;
+  await vi.advanceTimersByTimeAsync(30000); await expired;
   expect((await cache.get("wsfe")).token).toBe("token"); expect(post).toHaveBeenCalledTimes(2);
 });
-it("grants the official homologacion identity 30s rather than the production 8s acquisition deadline",async()=>{
+it("preserves the official homologacion identity's 30s acquisition deadline",async()=>{
  const {WSAA_HOMOLOGACION_URL}=await import("./constants");
  const credentials=generateSelfSignedCert("HOMO-SLOW");vi.useFakeTimers();
  const cache=createCredentialTaCache({credentials,url:WSAA_HOMOLOGACION_URL,transport:{post:vi.fn()},store:{get:async()=>new Promise(()=>{}),put:async()=>{}}});
  let finished=false;
  const pending=cache.get("wsfe").catch(error=>{finished=true;return error;});
  await vi.advanceTimersByTimeAsync(8100);expect(finished).toBe(false);
- await vi.advanceTimersByTimeAsync(22000);expect(await pending).toMatchObject({diagnostic:{stage:"wsaa",category:"timeout"}});
+ await vi.advanceTimersByTimeAsync(21899);expect(finished).toBe(false);
+ await vi.advanceTimersByTimeAsync(1);expect(await pending).toMatchObject({diagnostic:{stage:"wsaa",category:"timeout"}});
+});
+
+function ticketResponse() {
+  return `<Envelope><Body><loginCmsResponse><loginCmsReturn><![CDATA[<loginTicketResponse><header><expirationTime>${new Date(Date.now() + 3600000).toISOString()}</expirationTime></header><credentials><token>token</token><sign>sign</sign></credentials></loginTicketResponse>]]></loginCmsReturn></loginCmsResponse></Body></Envelope>`;
+}
+
+it("persists and reuses a production acquisition completing after 20s without another login", async () => {
+  const credentials = generateSelfSignedCert("PROD-SLOW"); vi.useFakeTimers();
+  const started = Date.now();
+  const entries = new Map<string, TaCacheEntry>();
+  const get = vi.fn(async (key: string) => entries.get(key) ?? null);
+  const put = vi.fn(async (key: string, entry: TaCacheEntry) => { entries.set(key, entry); });
+  const post = vi.fn(async () => {
+    await new Promise<void>(resolve => setTimeout(resolve, 20000));
+    return ticketResponse();
+  });
+  const config = { credentials, url: "https://production.example", transport: { post }, store: { get, put } };
+  let finished = false;
+  const pending = createCredentialTaCache(config).get("wsfe").finally(() => { finished = true; });
+  const result = pending.then(value => ({ value }), (error: unknown) => ({ error }));
+  await vi.advanceTimersByTimeAsync(19999);
+  expect(finished).toBe(false); expect(post).toHaveBeenCalledTimes(1); expect(put).not.toHaveBeenCalled(); expect(entries.size).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await result).toEqual({ value: { token: "token", sign: "sign", expirationTime: new Date(started + 3620000).toISOString() } });
+  expect(put).toHaveBeenCalledTimes(1); expect(entries.size).toBe(1);
+  expect(await createCredentialTaCache(config).get("wsfe")).toEqual(await pending);
+  expect(get).toHaveBeenCalledTimes(2); expect(post).toHaveBeenCalledTimes(1); expect(put).toHaveBeenCalledTimes(1);
+});
+
+it("expires production transport at exactly 30s without late persistence or an automatic retry", async () => {
+  const credentials = generateSelfSignedCert("PROD-LATE"); vi.useFakeTimers();
+  let release!: (response: string) => void;
+  const post = vi.fn(() => new Promise<string>(resolve => { release = resolve; }));
+  const entries = new Map<string, TaCacheEntry>();
+  const get = vi.fn(async (key: string) => entries.get(key) ?? null);
+  const put = vi.fn(async (key: string, entry: TaCacheEntry) => { entries.set(key, entry); });
+  const cache = createCredentialTaCache({ credentials, url: "https://production.example", transport: { post }, store: { get, put } });
+  let finished = false;
+  const expired = expect(cache.get("wsfe").finally(() => { finished = true; })).rejects.toMatchObject({ diagnostic: { stage: "wsaa", category: "timeout" } });
+  await vi.advanceTimersByTimeAsync(29999);
+  expect(finished).toBe(false); expect(get).toHaveBeenCalledTimes(1); expect(post).toHaveBeenCalledTimes(1);
+  expect(put).not.toHaveBeenCalled(); expect(entries.size).toBe(0);
+  await vi.advanceTimersByTimeAsync(1); await expired; expect(finished).toBe(true);
+  release(ticketResponse()); await vi.advanceTimersByTimeAsync(60000);
+  expect(get).toHaveBeenCalledTimes(1); expect(post).toHaveBeenCalledTimes(1);
+  expect(put).not.toHaveBeenCalled(); expect(entries.size).toBe(0);
 });
