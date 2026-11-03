@@ -80,7 +80,7 @@ test("fixture isolates the relative server action before its Node-only dependenc
   assert.ok(actionImport);
   const actionPath = actionImport[1];
   assert.ok(actionPath);
-  const resolverSource = source.slice(source.indexOf("resolveId(id"), source.indexOf("    load(id)"));
+  const resolverSource = source.slice(source.indexOf("resolveId(id"), source.indexOf("    async load(id)"));
   const resolver: { resolveId(id: string, importer?: string): string | null } = runInNewContext(`({${resolverSource}})`, {
     mocks, path, root: fileURLToPath(new URL("../", import.meta.url)),
   });

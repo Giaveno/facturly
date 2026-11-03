@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { createServer, transformWithEsbuild } from "vite";
 import { chromium, expect } from "@playwright/test";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const output = path.join(root, ".data", "visual-review");
-await mkdir(output, { recursive: true });
+const output = await mkdtemp(path.join(tmpdir(), "facturly-select-visual-"));
+const scratch = await mkdtemp(path.join(tmpdir(), "facturly-select-vite-"));
 const fixtureId = (group, index) => `00000000-0000-4000-8000-${String(group * 1000 + index).padStart(12, "0")}`;
 const companies = [
   { id: fixtureId(1, 0), razonSocial: "Empresa de prueba visual", cuit: "30710145764", ptoVta: 3, condicionIva: "ri", delegationEnabled: true },
@@ -29,6 +30,21 @@ const batchFixtures = [
 ];
 const volumeRows = Array.from({length:62}, (_,index) => ({...reviewRows[0],rowId:fixtureId(5,index),invoiceId:fixtureId(6,index),invoiceStatus:index===61?"EMITTED":index===60?"REVIEWED":"PENDING",fields:{...reviewRows[0].fields,name:`Volumen ${index}`}}));
 const mocks = new Map([
+  ["virtual:select-check.tsx", `import React, {useState} from "react";
+    import {AppSelect} from "/src/components/ui/app-select.tsx";
+    export default function SelectCheck() {
+      const [value,setValue]=useState("");
+      const [changes,setChanges]=useState(0);
+      const [submitted,setSubmitted]=useState("");
+      return <main style={{padding:24,maxWidth:400}}><h1>Select checks</h1><form onChange={()=>setChanges(n=>n+1)} onSubmit={event=>{event.preventDefault();setSubmitted(JSON.stringify([...new FormData(event.currentTarget)]));}}>
+        <label>Required company<AppSelect name="company" required value={value} onValueChange={setValue} placeholder="Choose company" options={[{value:"one",label:"One"},{value:"two",label:"Two"}]} /></label>
+        <label>Default tax<AppSelect name="tax" options={[{value:"ri",label:"Registered"},{value:"exento",label:"Exempt"}]} /></label>
+        <label>All batches<AppSelect name="batch" options={[{value:"",label:"All"},{value:"batch-one",label:"Batch one"}]} /></label>
+        <label>Disabled<AppSelect name="disabled" disabled defaultValue="one" options={[{value:"one",label:"One"}]} /></label>
+        <label>Long options<AppSelect options={Array.from({length:45},(_,i)=>({value:String(i),label:i===44?"Última empresa con una razón social extraordinariamente extensa que debe ajustarse al ancho disponible":"Empresa "+i}))} /></label>
+        <button type="submit">Submit fixture</button><button type="reset">Reset fixture</button>
+      </form><output aria-label="changes">{changes}</output><output aria-label="submitted">{submitted}</output></main>;
+    }`],
   ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)};`],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
   ["@/lib/db/client", "export const getDb = () => ({});"],
@@ -63,8 +79,8 @@ const mocks = new Map([
 const server = await createServer({
   configFile: false,
   root,
-  envDir: output,
-  cacheDir: path.join(output, "vite"),
+  envDir: scratch,
+  cacheDir: path.join(scratch, "vite"),
   publicDir: false,
   logLevel: "error",
   resolve: { alias: { "@": path.join(root, "src") } },
@@ -79,10 +95,14 @@ const server = await createServer({
       const exact = mocks.has(id) ? id : [...mocks.keys()].find(key => key.startsWith("@/") && resolved.replace(/\.tsx?$/, "") === path.join(root, "src", key.slice(2)));
       return exact ? `\0visual:${exact}` : null;
     },
-    load(id) { return id.startsWith("\0visual:") ? mocks.get(id.slice(8)) : null; },
+    async load(id) {
+      if (!id.startsWith("\0visual:")) return null;
+      const code = mocks.get(id.slice(8));
+      return id.endsWith(".tsx") ? (await transformWithEsbuild(code, "select-check.tsx", {loader:"tsx",jsx:"automatic",tsconfigRaw:{compilerOptions:{jsx:"react-jsx"}}})).code : code;
+    },
     transform(code, id) {
       if (id.replaceAll(String.fromCharCode(92), "/").endsWith("/scripts/visual-fixture.tsx")) {
-        return code.replace('import Home from', 'import BatchesPage from "../src/app/(app)/batches/page";\nimport Home from').replace('"/": Home,', '"/": Home, "/batches": BatchesPage,')
+        return code.replace('import React from "react";', 'import React from "react";\nimport SelectCheck from "virtual:select-check.tsx";').replace('const route = pages[window.location.pathname];', 'if(window.location.pathname === "/select-check") { (reactRoot ??= createRoot(element)).render(<SelectCheck />); return; }\nconst route = pages[window.location.pathname];').replace('import Home from', 'import BatchesPage from "../src/app/(app)/batches/page";\nimport Home from').replace('"/": Home,', '"/": Home, "/batches": BatchesPage,')
           .replace('async function render()', 'let reactRoot;\nasync function render()')
           .replace('await (route ?? Home)()', 'await (route ?? Home)({searchParams:Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search)))})')
           .replace('createRoot(element).render(content);', '(reactRoot ??= createRoot(element)).render(content);')
@@ -121,7 +141,7 @@ try {
       return route.abort();
     }
     if (!url.pathname.startsWith("/api/")) return route.continue();
-    if (request.method() !== "GET") writes.push({ path: url.pathname, method: request.method() });
+    if (request.method() !== "GET") writes.push({ path: url.pathname, method: request.method(), body: request.postData() });
     if (url.pathname === "/api/clients") return route.fulfill({ json: companies });
     if (url.pathname === "/api/comprobantes") return route.fulfill({ json: [
       { id: fixtureId(7,0), empresaId: companies[0].id, estado: "aprobado", cbteTipo: 1, cbteNro: 1842, cae: "12345678901234", caeVto: "20261030" },
@@ -147,6 +167,50 @@ try {
     return route.fulfill({ status: 409, json: { error: "No action is executed by the isolated visual check" } });
   });
 
+  async function choose(control, label) {
+    await control.click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+  }
+  await page.goto("http://127.0.0.1:4179/select-check");
+  const requiredCompany = page.getByRole("combobox", {name:"Required company"});
+  await page.getByRole("button", {name:"Submit fixture"}).click();
+  await expect(page.getByLabel("submitted")).toHaveText("");
+  await expect(requiredCompany).toBeFocused();
+  await requiredCompany.press("ArrowDown");
+  await page.getByRole("listbox").waitFor();
+  await page.keyboard.press("Enter");
+  await expect(requiredCompany).toContainText("One");
+  await expect(requiredCompany).toBeFocused();
+  await choose(page.getByRole("combobox", {name:"Default tax"}), "Exempt");
+  await expect(page.getByLabel("changes")).toHaveText("2");
+  await page.getByRole("button", {name:"Submit fixture"}).click();
+  await expect(page.getByLabel("submitted")).toHaveText(JSON.stringify([["company","one"],["tax","exento"],["batch",""]]));
+  await choose(page.getByRole("combobox", {name:"All batches"}), "Batch one");
+  await choose(page.getByRole("combobox", {name:"All batches"}), "All");
+  await expect(page.locator('select[name="batch"]')).toHaveValue("");
+  await page.getByRole("button", {name:"Reset fixture"}).click();
+  await expect(requiredCompany).toContainText("Choose company");
+  await expect(page.getByRole("combobox", {name:"Default tax"})).toContainText("Registered");
+  await expect(page.getByRole("combobox", {name:"Disabled"})).toBeDisabled();
+  await requiredCompany.click();
+  await page.keyboard.press("Escape");
+  await expect(requiredCompany).toBeFocused();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  for(const width of [1440,390]) {
+    await page.setViewportSize({width,height:640});
+    const long = page.getByRole("combobox", {name:"Long options"});
+    await long.click();
+    await page.keyboard.press("End");
+    const last = page.getByRole("option", {name:/Última empresa/});
+    await expect(last).toBeVisible();
+    const box = await page.getByRole("listbox").boundingBox();
+    assert.ok(box && box.x>=0 && box.x+box.width<=width && box.y>=0 && box.y+box.height<=640);
+    await page.screenshot({path:path.join(output,`select-open-${width}.png`),fullPage:true});
+    await page.keyboard.press("Enter");
+    await expect(long).toContainText("Última empresa");
+  }
+  console.log("PASS custom listbox, keyboard, focus, required validation, FormData, empty option, change propagation, reset, disabled and scroll/clipping");
+
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     for (const route of ["/", "/batches", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login"]) {
@@ -167,6 +231,16 @@ try {
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       assert.equal(overflow, false, `Horizontal page overflow at ${route} ${width}px`);
       await page.screenshot({ path: path.join(output, `${route.replaceAll("/", "") || "upload"}-${width}.png`), fullPage: true });
+      assert.equal(await page.locator('select:not([aria-hidden="true"])').count(),0);
+      const visibleSelect = page.getByRole("combobox").first();
+      if(await visibleSelect.count()) {
+        await visibleSelect.click();
+        await expect(page.getByRole("listbox")).toBeVisible();
+        await page.screenshot({path:path.join(output,`${route.replaceAll("/", "") || "upload"}-select-open-${width}.png`),fullPage:false});
+        await expect(page.getByRole("listbox")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(visibleSelect).toBeFocused();
+      }
       console.log(`PASS layout ${route} ${width}px`);
     }
   }
@@ -187,8 +261,8 @@ try {
   await page.goto("http://127.0.0.1:4179/");
   const submit = page.getByRole("button", { name: "Cargar comprobantes", exact: true });
   assert.equal(await submit.isDisabled(), true);
-  const issuer = page.locator('select[name="clientId"]');
-  await issuer.selectOption(companies[0].id);
+  const issuer = page.getByRole("combobox", {name:"Empresa emisora"});
+  await choose(issuer, `${companies[0].razonSocial} · CUIT ${companies[0].cuit}`);
   const input = page.getByLabel("Fotos de comprobantes", { exact: true });
   await input.setInputFiles([
     { name: "synthetic-one.png", mimeType: "image/png", buffer: Buffer.from("synthetic image one") },
@@ -214,7 +288,7 @@ try {
   await page.getByRole("status").filter({ hasText: "Se registraron 1 comprobante(s)" }).waitFor();
   assert.equal(await page.locator(".file-row").count(), 0);
   assert.equal(await submit.isDisabled(), true);
-  assert.equal(await issuer.inputValue(), companies[0].id);
+  await expect(issuer).toContainText(companies[0].razonSocial);
   console.log("PASS file selection, removal, drag/drop, multipart contract, rejected upload retention and success reset");
 
   await input.setInputFiles({name:"synthetic-partial.jpg",mimeType:"image/jpeg",buffer:Buffer.from("synthetic partial")});
@@ -226,8 +300,8 @@ try {
   assert.equal(await submit.isDisabled(),true);
   uploadResponse=200;
   console.log("PASS saved partial upload clears selection and links to processing recovery instead of reupload");
-  await page.getByLabel("Destino de la carga").selectOption("append");
-  await page.locator('select[name="batchId"]').selectOption(batchFixtures[0].id);
+  await choose(page.getByRole("combobox", {name:"Destino de la carga"}), "Agregar archivos a uno abierto");
+  await choose(page.getByRole("combobox", {name:"Lote abierto"}), batchFixtures[0].name);
   await input.setInputFiles({ name: "synthetic-append.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic append") });
   await submit.click();
   await page.getByRole("status").filter({ hasText: "Se registraron 1 comprobante(s)" }).waitFor();
@@ -366,6 +440,86 @@ try {
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Volumen 61");
   await expect(page.getByRole("button", {name:"Editar datos",exact:true})).toHaveCount(0);
   console.log("PASS bounded 25-row pages, complete 60-result counts, URL search, Back restoring page/selection/draft, correction refresh and exact history lookup");
+  await page.goto("http://127.0.0.1:4179/emission");
+  const emission = page.getByRole("form", {name:"Formulario de emisión"});
+  await choose(emission.getByRole("combobox", {name:"Empresa emisora"}), `${companies[1].razonSocial} · CUIT ${companies[1].cuit}`);
+  await choose(emission.getByRole("combobox", {name:"Tipo",exact:true}), "Factura C");
+  await choose(emission.getByRole("combobox", {name:"Concepto",exact:true}), "Servicios");
+  await choose(emission.getByRole("combobox", {name:"Alícuota IVA"}), "10,5%");
+  const emissionData = await emission.evaluate(form=>Object.fromEntries(new FormData(form)));
+  assert.equal(emissionData.empresaId,companies[1].id);
+  assert.equal(emissionData.cbteTipo,"11");
+  assert.equal(emissionData.concepto,"2");
+  await emission.getByRole("textbox",{name:"Descripción",exact:true}).fill("Producto sintético");
+  await emission.getByRole("spinbutton",{name:"Neto (pesos)",exact:true}).fill("100");
+  await emission.getByRole("button",{name:"Emitir comprobante",exact:true}).click();
+  await expect(emission.getByRole("alert")).toBeVisible();
+  const emissionWrite = writes.findLast(write=>write.path==="/api/comprobantes"&&write.method==="POST");
+  const fiscalPayload = JSON.parse(emissionWrite.body);
+  assert.equal(fiscalPayload.empresaId,companies[1].id);
+  assert.equal(fiscalPayload.cbteTipo,11);
+  assert.equal(fiscalPayload.concepto,2);
+  assert.equal(fiscalPayload.items[0].alicuota,10.5);
+  assert.equal(fiscalPayload.importeIvaCentavos,1050);
+
+  await page.goto("http://127.0.0.1:4179/clients");
+  await page.getByText("Registrar nueva empresa",{exact:true}).click();
+  const create = page.locator(".client-create-form");
+  await create.getByRole("textbox",{name:"Razón social",exact:true}).fill("Cliente sintético");
+  await create.getByRole("textbox",{name:"CUIT",exact:true}).fill("30710145764");
+  await create.getByRole("spinbutton",{name:"Punto de venta",exact:true}).fill("3");
+  await choose(create.getByRole("combobox"),"Exento");
+  await create.getByRole("button",{name:"Crear cliente",exact:true}).click();
+  await expect(create.getByRole("status")).toHaveText("Cliente creado.");
+  assert.equal(JSON.parse(writes.findLast(write=>write.path==="/api/clients"&&write.method==="POST").body).condicionIva,"exento");
+  await expect(create.getByRole("combobox")).toContainText("Responsable Inscripto");
+  const edit = page.locator(".client-card").first();
+  await edit.locator("summary").click();
+  await edit.getByRole("button",{name:"Editar",exact:true}).click();
+  await expect(edit.getByRole("combobox")).toContainText("Responsable Inscripto");
+  await edit.locator(".points-of-sale-action").evaluate(element=>element.dataset.beforeSelect="true");
+  await choose(edit.getByRole("combobox"),"Monotributista");
+  await expect(edit.locator(".points-of-sale-action")).not.toHaveAttribute("data-before-select");
+  const editData = await edit.locator("form").evaluate(form=>Object.fromEntries(new FormData(form)));
+  assert.equal(editData.condicionIva,"monotributista");
+  await edit.getByRole("button",{name:"Guardar cambios",exact:true}).click();
+  await expect(edit.getByRole("status")).toBeVisible();
+  assert.equal(JSON.parse(writes.findLast(write=>write.method==="PATCH").body).condicionIva,"monotributista");
+
+  await page.goto("http://127.0.0.1:4179/invoices");
+  const invoiceCompany = page.getByRole("combobox",{name:"Empresa emisora"});
+  await expect(invoiceCompany).toContainText(companies[0].razonSocial);
+  const changedFetch = page.waitForRequest(request=>request.url().includes(`/api/comprobantes?empresaId=${companies[1].id}`));
+  await choose(invoiceCompany,companies[1].razonSocial);
+  await changedFetch;
+
+  await page.goto("http://127.0.0.1:4179/review");
+  await choose(page.getByRole("combobox",{name:"Filtrar por lote"}),"Lote visual");
+  assert.ok(page.url().includes(`batch=${batchFixtures[0].id}`));
+  await choose(page.getByRole("combobox",{name:"Filtrar por lote"}),"Todos los lotes");
+  assert.equal(new URL(page.url()).searchParams.has("batch"),false);
+  await choose(page.getByRole("combobox",{name:"Empresa emisora"}),companies[1].razonSocial);
+  assert.ok(page.url().includes(`company=${companies[1].id}`));
+  await page.goto("http://127.0.0.1:4179/review");
+  await page.getByRole("button",{name:"Editar datos",exact:true}).click();
+  await choose(page.getByRole("combobox",{name:"Modo de destinatario"}),"Consumidor Final");
+  await expect(page.getByRole("textbox",{name:"CUIT del destinatario"})).toHaveCount(0);
+  await choose(page.getByRole("combobox",{name:"Modo de destinatario"}),"Facturar a un CUIT");
+  await expect(page.getByRole("textbox",{name:"CUIT del destinatario"})).toHaveValue("");
+  await choose(page.getByRole("combobox",{name:"IVA de venta (productos gravados)"}),"Seleccione la alícuota");
+  await page.getByRole("button",{name:"Guardar correcciones",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Editar datos",exact:true})).toBeVisible();
+  const correction = JSON.parse(writes.findLast(write=>write.path.endsWith("/corrections")).body);
+  assert.equal(correction.taxRate,null);
+  assert.equal(correction.cuit,"");
+  await page.goto("http://127.0.0.1:4179/");
+  await choose(page.getByRole("combobox",{name:"Empresa emisora"}),`${companies[0].razonSocial} · CUIT ${companies[0].cuit}`);
+  await choose(page.getByRole("combobox",{name:"Destino de la carga"}),"Agregar archivos a uno abierto");
+  await choose(page.getByRole("combobox",{name:"Lote abierto"}),"Lote visual");
+  await choose(page.getByRole("combobox",{name:"Empresa emisora"}),`${companies[1].razonSocial} · CUIT ${companies[1].cuit}`);
+  await expect(page.getByRole("combobox",{name:"Lote abierto"})).toContainText("Seleccioná un lote");
+  await expect(page.locator('select[name="batchId"]')).toHaveValue("");
+  console.log("PASS all 14 select consumers: upload, review filters and editable mode/tax, emission conversions, client create/reset/edit and invoices async selection");
   assert.equal(externalRequests.length, 0);
   assert.deepEqual(browserErrors, []);
   console.log("PASS queue classification, fiscal locks, failed-action retention, save without approval, review/reject/approve advancement, deletion navigation and original-ticket link");
@@ -374,4 +528,5 @@ try {
 } finally {
   await browser?.close();
   await server.close();
+  await rm(scratch, {recursive:true,force:true});
 }
