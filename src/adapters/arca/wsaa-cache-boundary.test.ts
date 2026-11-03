@@ -24,7 +24,18 @@ function violations(path: string, text: string): string[] {
   const errors: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
-      if (node.text === "loginCms" && path !== cachePath && path !== clientPath) errors.push("raw login access");
+      const parent = node.parent;
+      const declaration = ts.isConditionalExpression(parent) ? parent.parent : undefined;
+      let enclosingFunction: ts.Node | undefined = parent;
+      while (enclosingFunction && !ts.isFunctionLike(enclosingFunction)) enclosingFunction = enclosingFunction.parent;
+      const protocolChoice = path === "src/lib/arca-diagnostic/transport.ts" && declaration &&
+        ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) && declaration.name.text === "operation" &&
+        declaration.initializer === parent && enclosingFunction && ts.isFunctionDeclaration(enclosingFunction) && enclosingFunction.name?.text === "permitted";
+      const protocolName = ts.isStringLiteralLike(node) && (
+        protocolChoice ||
+        (ts.isBinaryExpression(parent) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(parent.operatorToken.kind))
+      );
+      if (node.text === "loginCms" && !protocolName && path !== cachePath && path !== clientPath) errors.push("raw login access");
       if (node.text === "WsaaClient" && path !== clientPath && path !== factoryPath) errors.push("raw client access");
       // Do not allow namespace/dynamic imports or re-exports of the raw client.
       if (ts.isStringLiteralLike(node) && /\/wsaa(?:\.[cm]?[jt]s)?$/.test(node.text) && path !== clientPath) {
@@ -53,6 +64,8 @@ describe("WSAA cache boundary", () => {
   it.each([
     'wsaa.loginCms("wsfe")',
     'wsaa["loginCms"]("wsfe")',
+    'wsaa[enabled ? "loginCms" : "other"]("wsfe")',
+    'const method = enabled ? "loginCms" : "other"; wsaa[method]("wsfe");',
     'const login = wsaa.loginCms; login("wsfe")',
     'const { loginCms: login } = wsaa;',
     'import { WsaaClient as Client } from "./wsaa";',
@@ -61,6 +74,14 @@ describe("WSAA cache boundary", () => {
     'export * from "./wsaa";',
   ])("detects a cache bypass: %s", text => {
     expect(violations("scripts/regression.ts", text).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    'function permitted() { const operation = wsaaEndpoint ? "loginCms" : "FEParamGetPtosVenta"; }',
+    'if (operation === "loginCms") validatePayload();',
+    'if (operation !== "loginCms") reject();',
+  ])("allows inspecting a SOAP protocol name without exposing the raw login: %s", text => {
+    expect(violations("src/lib/arca-diagnostic/transport.ts", text)).toEqual([]);
   });
 
   it.each(["src/lib/homologacion/live-session.ts"])("keeps %s wired to the shared durable store and cache.get", path => {
