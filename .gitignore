@@ -7,6 +7,8 @@ yarn.lock
 
 # agent tooling
 .atl/
+/.agents/
+/skills-lock.json
 
 # testing
 /coverage
@@ -43,8 +45,11 @@ yarn.lock
 *.pfx
 /secrets/
 /credentials/
+/facturly-arca/
 
 # misc
+/next
+/facturas-arca@0.1.0
 .DS_Store
 *.log
 
