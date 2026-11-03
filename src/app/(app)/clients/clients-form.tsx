@@ -2,6 +2,7 @@
 
 import React, { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { AppSelect } from "@/components/ui/app-select";
 
 const CONDICIONES: Array<[string, string]> = [
   ["ri", "Responsable Inscripto"],
@@ -67,13 +68,7 @@ export default function ClientsForm() {
       </label>
       <label>
         Condición frente al IVA
-        <select name="condicionIva">
-          {CONDICIONES.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <AppSelect name="condicionIva" options={CONDICIONES.map(([value, label]) => ({ value, label }))} />
       </label>
       <label>
         <input name="createDelegation" type="checkbox" defaultChecked />

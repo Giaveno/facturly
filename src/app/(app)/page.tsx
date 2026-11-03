@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import UploadForm from "../upload-form";
+import styles from "../upload-form.module.css";
 import { getDb } from "@/lib/db/client";
 import { listBatches } from "@/lib/batches/batches";
 import { listClients } from "@/lib/clients/clients";
@@ -12,9 +13,9 @@ export default async function Home() {
   const clients = await listClients(db);
   const batches = await listBatches(db);
   return (
-    <main className="page-content">
-      <div className="page-heading">
-        <div><p className="eyebrow">Entrada de trabajo</p><h1>Cargar comprobantes</h1>
+    <main className={`page-content ${styles.page}`}>
+      <div className={`page-heading ${styles.heading}`}>
+        <div><h1>Cargar comprobantes</h1>
           <p className="lede">Subí los comprobantes para registrar sus datos y revisarlos antes de continuar.</p></div>
       </div>
       <UploadForm batches={batches} clients={clients.map(({ id, razonSocial, cuit }) => ({ id, razonSocial, cuit }))} />

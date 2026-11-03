@@ -1,0 +1,17 @@
+.app-select { display: block; min-width: 0; width: 100%; }
+button.app-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-width: 0; min-height: 40px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 6px; background: white; color: var(--foreground); font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; }
+button.app-select-trigger:hover:not(:disabled) { border-color: #a5b1c3; }
+button.app-select-trigger:focus-visible, button.app-select-trigger[data-state=open] { outline: 2px solid #174cdb55; outline-offset: 2px; border-color: var(--blue); }
+button.app-select-trigger[data-placeholder] { color: var(--muted); }
+button.app-select-trigger > [data-slot=select-value] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+button.app-select-trigger > svg { color: var(--muted); flex-shrink: 0; }
+.app-select-content { z-index: 100; width: var(--radix-select-trigger-width); min-width: 140px; max-width: calc(100vw - 24px); max-height: min(320px, var(--radix-select-content-available-height)); overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); box-shadow: 0 8px 28px #1b212b1a, 0 2px 5px #1b212b08; font: 12px/1.5 Arial, Helvetica, sans-serif; }
+.app-select-viewport { padding: 4px; }
+.app-select-item { position: relative; display: flex; align-items: center; min-height: 36px; padding: 8px 30px 8px 10px; border-radius: 4px; cursor: default; outline: none; user-select: none; overflow-wrap: anywhere; }
+.app-select-item[data-highlighted] { background: var(--blue-soft); color: var(--blue); }
+.app-select-item[data-state=checked] { font-weight: 600; }
+.app-select-item[data-disabled] { opacity: .45; pointer-events: none; }
+.app-select-indicator { position: absolute; right: 8px; display: flex; color: var(--blue); }
+.app-select-scroll { display: flex; align-items: center; justify-content: center; height: 24px; color: var(--muted); background: var(--surface); }
+.app-select > select { pointer-events: none; }
+.review-query-controls .app-select { max-width: min(320px, 100%); }

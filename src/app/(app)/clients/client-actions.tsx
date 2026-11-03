@@ -4,6 +4,7 @@ import type { ArcaEnvironment } from "@/adapters/arca/constants";
 import React, { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import PointsOfSaleAction from "./points-of-sale-action";
+import { AppSelect } from "@/components/ui/app-select";
 
 interface ClientActionsProps {
   clientId: string;
@@ -86,13 +87,7 @@ export default function ClientActions(props: ClientActionsProps) {
           <label>Razón social<input name="razonSocial" defaultValue={props.razonSocial} required /></label>
           <label>CUIT<input name="cuit" defaultValue={props.cuit} required /></label>
           <label>Punto de venta<input name="ptoVta" type="number" min={1} max={99998} defaultValue={props.ptoVta} required /></label>
-          <label>Condición frente al IVA<select name="condicionIva" defaultValue={props.condicionIva}>
-            {CONDICIONES.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select></label>
+          <label>Condición frente al IVA<AppSelect name="condicionIva" defaultValue={props.condicionIva} options={CONDICIONES.map(([value, label]) => ({ value, label }))} /></label>
           <button type="submit">Guardar cambios</button>
         </form>
       ) : null}
