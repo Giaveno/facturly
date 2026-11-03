@@ -411,11 +411,12 @@ export function parseFeParamGetPtosVentaResponse(xml: string): PointOfSale[] {
     const number = Number(p.Nro);
     if (number < 1 || seen.has(number)) return invalid();
     seen.add(number);
-    const emissionType = p.EmisionTipo === "CAE" || p.EmisionTipo === "CAEA" ? p.EmisionTipo : "unknown";
+    const emissionType = p.EmisionTipo === "CAE - Monotributo" ? "CAE" :
+      p.EmisionTipo === "CAE" || p.EmisionTipo === "CAEA" ? p.EmisionTipo : "unknown";
     const blocked = p.Bloqueado === "N" ? false : p.Bloqueado === "S" ? true : null;
     let deregisteredOn: string | null = null;
     let invalidDate = false;
-    if (p.FchBaja !== undefined && p.FchBaja !== "") {
+    if (p.FchBaja !== undefined && p.FchBaja !== "" && p.FchBaja !== "NULL") {
       if (typeof p.FchBaja === "string" && /^\d{8}$/.test(p.FchBaja)) {
         const iso = `${p.FchBaja.slice(0, 4)}-${p.FchBaja.slice(4, 6)}-${p.FchBaja.slice(6, 8)}`;
         const date = new Date(`${iso}T00:00:00Z`);
