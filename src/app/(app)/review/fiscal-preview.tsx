@@ -20,7 +20,7 @@ export default function FiscalPreview({ row, environment }: { row: ReviewInvoice
     ["Receptor (referencia local)", fiscal.receptorRazonSocial],
     ["Tipo de documento (DocTipo)", fiscal.receptorDocTipo], ["Número de documento (DocNro)", fiscal.receptorDocNro],
     ["Condición IVA receptor (CondicionIVAReceptorId)", fiscal.condicionIvaReceptorId ?? pending],
-    ["Fecha fiscal (CbteFch)", "Día UTC de la aprobación; no la fecha de la imagen"],
+    ["Fecha fiscal (CbteFch)", "Día de la aprobación en Argentina; no la fecha de la imagen"],
     ["Vencimiento de pago (FchVtoPago)", "No se envía para Productos (Concepto 1)"],
     ["Moneda (MonId)", "PES"], ["Cotización (MonCotiz)", 1],
     ["Neto (ImpNeto)", money(fiscal.amounts.net)], ["IVA (ImpIVA)", money(fiscal.amounts.iva)],

@@ -1,5 +1,6 @@
 import { HOMOLOGACION_CALL_MS, HOMOLOGACION_QUERY_MS } from "@/adapters/arca/timeouts";
-import { ARCA_SERVICE_PADRON, ARCA_SERVICE_WSFE, WSAA_HOMOLOGACION_URL } from "@/adapters/arca/constants";
+import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { ARCA_SERVICE_PADRON, ARCA_SERVICE_WSFE, WSAA_PRODUCTION_URL, WSAA_HOMOLOGACION_URL, type ArcaEnvironment } from "@/adapters/arca/constants";
 import { createCredentialTaCache } from "@/adapters/arca/credential-ta-cache";
 import { createFetchTransport } from "@/adapters/arca/http";
 import type { TaCacheStore } from "@/adapters/arca/ta-cache";
@@ -12,7 +13,7 @@ import { inspectCertificate, type CertificateInfo } from "./pem";
 export type ConnectionStatus = "ok" | "failure" | "timeout" | "not_configured";
 type Service = typeof ARCA_SERVICE_WSFE | typeof ARCA_SERVICE_PADRON;
 export interface ConnectionReport {
-  environment: "homologacion";
+  environment: ArcaEnvironment;
   certificate: CertificateInfo | null;
   services: { service: Service; status: ConnectionStatus }[];
 }
@@ -23,7 +24,7 @@ const SERVICES = [ARCA_SERVICE_WSFE, ARCA_SERVICE_PADRON] as const;
 const CALL_MS = HOMOLOGACION_CALL_MS;
 const TOTAL_MS = HOMOLOGACION_QUERY_MS;
 const COOLDOWN_MS = 15_000;
-interface Attempt { fingerprint: string; at: number; validUntil: () => number; promise: Promise<ConnectionReport> }
+interface Attempt { environment: ArcaEnvironment; fingerprint: string; at: number; validUntil: () => number; promise: Promise<ConnectionReport> }
 interface CheckState { attempt?: Attempt }
 interface Options {
   repository: CredentialsRepository;
@@ -36,14 +37,17 @@ interface Options {
 /** Authenticates only. No gateway, WSFE operations, issuer/PV writes, or emission switch. */
 export function createConnectionChecker({ repository, store, env, fetchFn, state = {} }: Options) {
   return async (fingerprint: string): Promise<ConnectionReport> => {
-    if (env.ARCA_ENV !== "homologacion") throw new ConnectionCheckError("environment");
+    let environment: ArcaEnvironment;
+    try { environment = resolveArcaEnvironment(env); }
+    catch { throw new ConnectionCheckError("environment"); }
+    const wsaaUrl = environment === "production" ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => { controller.abort(); reject(new ConnectionCheckError("timeout")); }, TOTAL_MS);
     });
     const report = (certificate: CertificateInfo | null, status: ConnectionStatus): ConnectionReport => ({
-      environment: "homologacion", certificate, services: SERVICES.map(service => ({ service, status })),
+      environment, certificate, services: SERVICES.map(service => ({ service, status })),
     });
     async function execute(): Promise<ConnectionReport> {
       const stored = await repository.get();
@@ -58,13 +62,13 @@ export function createConnectionChecker({ repository, store, env, fetchFn, state
 
       // One identity at a time per process: share in-flight attempts and briefly cool down failures.
       // Durable TA entries (not this guard) prevent repeated logins after cold starts.
-      if (state.attempt?.fingerprint !== fingerprint || Date.now() - state.attempt.at >= COOLDOWN_MS || Date.now() >= state.attempt.validUntil()) {
+      if (state.attempt?.environment !== environment || state.attempt?.fingerprint !== fingerprint || Date.now() - state.attempt.at >= COOLDOWN_MS || Date.now() >= state.attempt.validUntil()) {
         const transport = createFetchTransport({
           fetchFn: (url, init) => (fetchFn ?? fetch)(url, { ...init, redirect: "error", cache: "no-store" }),
           abortSignalTimeout: () => AbortSignal.any([controller.signal, AbortSignal.timeout(CALL_MS)]),
         });
         const cache = createCredentialTaCache({
-          url: WSAA_HOMOLOGACION_URL, credentials: { certPem: stored.certPem, keyPem }, store,
+          url: wsaaUrl, credentials: { certPem: stored.certPem, keyPem }, store,
           transport: { async post(url, body, headers) {
             controller.signal.throwIfAborted();
             try { return await transport.post(url, body, headers); }
@@ -87,8 +91,8 @@ export function createConnectionChecker({ repository, store, env, fetchFn, state
           } catch (error) {
             return { service, status: error instanceof ConnectionCheckError && error.code === "timeout" ? "timeout" as const : "failure" as const };
           }
-        })).then(services => ({ environment: "homologacion" as const, certificate, services }));
-        state.attempt = { fingerprint, at: Date.now(), validUntil: () => validUntil, promise };
+        })).then(services => ({ environment, certificate, services }));
+        state.attempt = { environment, fingerprint, at: Date.now(), validUntil: () => validUntil, promise };
       }
       const attempt = state.attempt;
       const result = await attempt.promise;

@@ -4,7 +4,8 @@ import { HOMOLOGACION_CALL_MS, HOMOLOGACION_QUERY_MS } from "@/adapters/arca/tim
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { ARCA_SERVICE_WSFE, WSAA_HOMOLOGACION_URL, WSFE_HOMOLOGACION_URL } from "@/adapters/arca/constants";
+import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { ARCA_SERVICE_WSFE, WSAA_PRODUCTION_URL, WSFE_PRODUCTION_URL, WSAA_HOMOLOGACION_URL, WSFE_HOMOLOGACION_URL, type ArcaEnvironment } from "@/adapters/arca/constants";
 import { createCredentialTaCache } from "@/adapters/arca/credential-ta-cache";
 import type { TaCacheStore } from "@/adapters/arca/ta-cache";
 import { WsfeClient, parseFeParamGetPtosVentaResponse, type PointOfSale } from "@/adapters/arca/wsfe";
@@ -19,7 +20,7 @@ import type { Db } from "@/lib/db/types";
 
 export interface PointOfSaleClient { id: string; cuit: string; ptoVta: number; razonSocial: string; condicionIva: string }
 export interface PointsOfSaleReport {
-  environment: "homologacion";
+  environment: ArcaEnvironment;
   client: PointOfSaleClient;
   fingerprint: string;
   checkedAt: string;
@@ -105,7 +106,11 @@ function soapFault(xml: string, stage: QueryStage, httpStatus: number, secrets: 
 /** Fiscal read only; only the existing durable WSAA TA cache may be written. */
 export function createPointsOfSaleChecker({ repository, getClient, store, env, fetchFn = fetch, attempts = new Map(), logger }: Options) {
   return async (clientId: string, fingerprint: string): Promise<PointsOfSaleReport> => {
-    if (env.ARCA_ENV !== "homologacion") throw new PointsOfSaleError("environment");
+    let environment: ArcaEnvironment;
+    try { environment = resolveArcaEnvironment(env); }
+    catch { throw new PointsOfSaleError("environment"); }
+    const wsaaUrl = environment === "production" ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL;
+    const wsfeUrl = environment === "production" ? WSFE_PRODUCTION_URL : WSFE_HOMOLOGACION_URL;
     let stage: QueryStage | undefined;
     try {
       return await deadline(HOMOLOGACION_QUERY_MS, async signal => {
@@ -127,7 +132,7 @@ export function createPointsOfSaleChecker({ repository, getClient, store, env, f
         } catch (error) { throw error instanceof PointsOfSaleError ? error : new PointsOfSaleError("credentials"); }
         const snapshot = hash(client);
         const identity = hash(stored);
-        const key = hash([WSFE_HOMOLOGACION_URL, identity, snapshot]);
+        const key = hash([environment, wsaaUrl, wsfeUrl, identity, snapshot]);
         for (const [k, attempt] of attempts) {
           if (Date.now() - attempt.at >= COOLDOWN_MS || Date.now() >= attempt.validUntil) attempts.delete(k);
         }
@@ -137,10 +142,10 @@ export function createPointsOfSaleChecker({ repository, getClient, store, env, f
           attempt = { at: Date.now(), validUntil: Date.parse(cert.notAfter), promise: undefined! };
           const currentAttempt = attempt;
           const transport = { async post(url: string, body: string, headers: Record<string, string>) {
-            const callStage = url === WSAA_HOMOLOGACION_URL ? "wsaa" : "wsfe";
+            const callStage = url === wsaaUrl ? "wsaa" : "wsfe";
             return deadline(HOMOLOGACION_CALL_MS, async callSignal => {
               signal.throwIfAborted(); callSignal.throwIfAborted();
-              if (url !== WSAA_HOMOLOGACION_URL && url !== WSFE_HOMOLOGACION_URL) throw new PointsOfSaleError("upstream");
+              if (url !== wsaaUrl && url !== wsfeUrl) throw new PointsOfSaleError("upstream");
               let response: Response | undefined;
               try {
                 response = await fetchFn(url, { method: "POST", body, headers, redirect: "error", cache: "no-store", signal: callSignal });
@@ -167,7 +172,7 @@ export function createPointsOfSaleChecker({ repository, getClient, store, env, f
           } };
           currentAttempt.promise = (async () => {
             try {
-              const cache = createCredentialTaCache({ url: WSAA_HOMOLOGACION_URL, credentials: { certPem: stored.certPem, keyPem }, store, transport, logger });
+              const cache = createCredentialTaCache({ url: wsaaUrl, credentials: { certPem: stored.certPem, keyPem }, store, transport, logger });
               stage = "wsaa";
               let ticket;
               try { ticket = await cache.get(ARCA_SERVICE_WSFE); }
@@ -180,14 +185,14 @@ export function createPointsOfSaleChecker({ repository, getClient, store, env, f
               currentAttempt.validUntil = Math.min(currentAttempt.validUntil, expiresAt);
               if (!ticket.token.trim() || !ticket.sign.trim() || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new ArcaQueryError("wsaa", "malformed-response");
               stage = "wsfe";
-              const wsfe = new WsfeClient({ url: WSFE_HOMOLOGACION_URL, transport });
+              const wsfe = new WsfeClient({ url: wsfeUrl, transport });
               // Preserve the existing ticket and diagnostic evidence; no auth retry or eviction.
               const points = await wsfe.getPointsOfSale({ token: ticket.token, sign: ticket.sign, cuit: client.cuit });
               signal.throwIfAborted();
               if (Date.now() >= currentAttempt.validUntil) throw new PointsOfSaleError("upstream");
               const configured = points.find(point => point.number === client.ptoVta);
               const configuredPoint = !configured ? "not_returned" : configured.status === "unknown" ? "unverified" : configured.status === "available" && configured.emissionType === "CAE" ? "available_cae" : "not_available_cae";
-              return { environment: "homologacion" as const, fingerprint, client, points, configuredPoint, checkedAt: new Date().toISOString() };
+              return { environment, fingerprint, client, points, configuredPoint, checkedAt: new Date().toISOString() };
             } catch (error) {
               if (error instanceof PointsOfSaleError) throw error;
               if (error instanceof ArcaQueryError) throw new PointsOfSaleError(error.diagnostic.category === "timeout" ? "timeout" : "upstream", error.diagnostic);

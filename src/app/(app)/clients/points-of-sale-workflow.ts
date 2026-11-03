@@ -1,15 +1,16 @@
+import type { ArcaEnvironment } from "@/adapters/arca/constants";
 import { HOMOLOGACION_UI_MS } from "@/adapters/arca/timeouts";
 import type { PointOfSaleClient, PointsOfSaleReport } from "@/lib/clients/points-of-sale";
 import { safeQueryDiagnostic } from "@/adapters/arca/query-diagnostics";
 
-const genericFailure = "No se pudieron consultar los puntos de venta en homologación. No se verificó el punto configurado.";
+const genericFailure = "No se pudieron consultar los puntos de venta en el ambiente ARCA configurado. No se verificó el punto configurado.";
 function failureMessage(value: unknown, status: number): string {
   const body = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const local: Record<string, string> = {
     not_found: "El cliente ya no existe.",
     credentials: "No hay credenciales utilizables. Revise el certificado y la clave guardados.",
     changed: "El cliente o las credenciales cambiaron. Actualice la página antes de consultar.",
-    environment: "La consulta requiere ARCA_ENV=homologacion.",
+    environment: "ARCA_ENV debe ser homologacion o production.",
     timeout: "La consulta superó el tiempo de espera.",
     cooldown: "Espere unos segundos antes de volver a consultar.",
   };
@@ -37,7 +38,7 @@ interface State { checking: boolean; error: string; report: PointsOfSaleReport |
 export const initialPointsOfSaleState = (): State => ({ checking: false, error: "", report: null });
 
 /** One mounted client/certificate snapshot; edits remount and dispose this workflow. */
-export function createPointsOfSaleWorkflow(client: PointOfSaleClient, fingerprint: string, changed: (state: State) => void, request: typeof fetch) {
+export function createPointsOfSaleWorkflow(client: PointOfSaleClient, fingerprint: string, changed: (state: State) => void, request: typeof fetch, environment: ArcaEnvironment = "homologacion") {
   let state = initialPointsOfSaleState();
   let version = 0;
   let controller: AbortController | undefined;
@@ -65,7 +66,7 @@ export function createPointsOfSaleWorkflow(client: PointOfSaleClient, fingerprin
           }
           errorMessage = "La respuesta no corresponde al cliente o certificado actual, o está incompleta. Actualice la página y vuelva a consultar.";
           const result = await response.json() as PointsOfSaleReport;
-          if (result.environment !== "homologacion" || result.fingerprint !== fingerprint ||
+          if (result.environment !== environment || result.fingerprint !== fingerprint ||
             !result.client || Object.entries(client).some(([key, value]) => result.client[key as keyof PointOfSaleClient] !== value)) throw new Error("snapshot_changed");
           return result;
         })(), cancelled]);

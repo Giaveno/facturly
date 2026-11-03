@@ -18,12 +18,20 @@ it("requires authenticated accountant before database or check", async () => {
   vi.mocked(requireAccountantSession).mockRejectedValue(new UnauthorizedError()); expect((await POST(req())).status).toBe(401);
   expect(getDb).not.toHaveBeenCalled(); expect(checkCredentialConnection).not.toHaveBeenCalled();
 });
-it.each(["production", "oops", ""])("refuses %s before database/check", async env => {
+it.each(["Production", "oops", ""])("refuses %s before database/check", async env => {
   vi.stubEnv("ARCA_ENV", env); expect((await POST(req())).status).toBe(409); expect(getDb).not.toHaveBeenCalled(); expect(checkCredentialConnection).not.toHaveBeenCalled();
 });
 it("accepts only the expected public fingerprint, never client-selected URLs, services or key", async () => {
   for (const body of [{}, { fingerprint: "bad" }, { fingerprint, url: "https://evil" }, { fingerprint, service: "wsfe" }, { fingerprint, keyPem: "SECRET" }]) expect((await POST(req(undefined, body))).status).toBe(400);
   expect(checkCredentialConnection).not.toHaveBeenCalled();
+});
+it.each(["production", undefined])("allows read-only diagnostics in %s with emissions off", async environment => {
+  vi.stubEnv("ARCA_ENV", environment); vi.stubEnv("EMISSIONS_ENABLED", "false");
+  const report = { environment: environment === "production" ? "production" : "homologacion", certificate: null, services: [] };
+  vi.mocked(checkCredentialConnection).mockResolvedValue({ ...report, environment: environment === "production" ? "production" : "homologacion" });
+  const response = await POST(req());
+  expect(response.status).toBe(200); expect(await response.json()).toEqual(report);
+  expect(response.headers.get("cache-control")).toBe("no-store");
 });
 it("returns sanitized public service statuses without caching", async () => {
   const report = { environment: "homologacion" as const, certificate: null, services: [{ service: "wsfe" as const, status: "not_configured" as const }] };

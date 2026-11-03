@@ -48,6 +48,13 @@ it("ignores stale check results after a newer save or external certificate repla
   expect(flow.state().certificate?.fingerprint).toBe(second.fingerprint); expect(flow.state().report?.certificate?.fingerprint).toBe(second.fingerprint);
   flow.updateCertificate(certificate); expect(flow.state().report).toBeNull(); expect(flow.state().checking).toBe(false);
 });
+it("accepts only the configured production environment", async () => {
+  const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...report, environment: "production" }));
+  const flow = createCredentialsWorkflow(certificate, vi.fn(), { request, saved: vi.fn() }, "production");
+  await flow.check(); expect(flow.state().report?.environment).toBe("production");
+  request.mockResolvedValue(Response.json(report));
+  await flow.check(); expect(flow.state().report).toBeNull(); expect(flow.state().checkError).not.toBe("");
+});
 it("never accepts a success report for another certificate", async () => {
   const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...report, certificate: { ...certificate, fingerprint: "b".repeat(64) } }));
   const flow = createCredentialsWorkflow(certificate, vi.fn(), { request, saved: vi.fn() }); await flow.check();

@@ -3,7 +3,7 @@ import { generateSelfSignedCert } from "@/test-support/pkcs7";
 import { deriveAesKey, encryptPrivateKey } from "@/lib/db/credentials";
 import { inspectCertificate } from "./pem";
 import { signTraCms } from "@/adapters/arca/wsaa";
-import { WSAA_HOMOLOGACION_URL } from "@/adapters/arca/constants";
+import { WSAA_HOMOLOGACION_URL, WSAA_PRODUCTION_URL } from "@/adapters/arca/constants";
 import type { StoredCredentials } from "@/lib/db/credentials-repository";
 import type { TaCacheEntry } from "@/adapters/arca/ta-cache";
 import { ConnectionCheckError, createConnectionChecker } from "./connection-check";
@@ -12,7 +12,7 @@ const AES = "01".repeat(32);
 let pair: ReturnType<typeof generateSelfSignedCert>;
 let other: ReturnType<typeof generateSelfSignedCert>;
 beforeAll(() => { pair = generateSelfSignedCert("TEST CUIT 30710145764"); other = generateSelfSignedCert("OTHER"); });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 function setup(env: Record<string, string | undefined> = { ARCA_ENV: "homologacion", AES_KEY: AES }) {
   let stored: StoredCredentials | null = { certPem: pair.certPem, encryptedKey: encryptPrivateKey(pair.keyPem, deriveAesKey(AES)) };
@@ -28,10 +28,22 @@ function setup(env: Record<string, string | undefined> = { ARCA_ENV: "homologaci
 }
 
 describe("persisted credential homologation authentication check", () => {
-  it.each(["production", "invalid", "", undefined])("refuses environment %s before loading/decrypting or networking", async value => {
+  it.each(["invalid", "", "Production", " production"]) ("refuses environment %s before loading/decrypting or networking", async value => {
     const s = setup({ ARCA_ENV: value, AES_KEY: AES });
     await expect(s.check(s.fingerprint())).rejects.toMatchObject({ code: "environment" });
     expect(s.repository.get).not.toHaveBeenCalled(); expect(s.fetchFn).not.toHaveBeenCalled();
+  });
+  it("partitions production and default homologation authentication with emissions off", async () => {
+    const env: Record<string, string | undefined> = { ARCA_ENV: "production", AES_KEY: AES, EMISSIONS_ENABLED: "false" };
+    const s = setup(env);
+    expect((await s.check(s.fingerprint())).environment).toBe("production");
+    expect(s.fetchFn.mock.calls.map(([url]) => url)).toEqual([WSAA_PRODUCTION_URL, WSAA_PRODUCTION_URL]);
+    env.ARCA_ENV = "homologacion";
+    expect((await s.check(s.fingerprint())).environment).toBe("homologacion");
+    expect(s.fetchFn).toHaveBeenCalledTimes(4);
+    delete env.ARCA_ENV;
+    expect((await s.check(s.fingerprint())).environment).toBe("homologacion");
+    expect(s.fetchFn).toHaveBeenCalledTimes(4);
   });
   it("authenticates both fixed services, returns only public metadata and reuses durable tickets", async () => {
     expect(WSAA_HOMOLOGACION_URL).toBe("https://wsaahomo.afip.gov.ar/ws/services/LoginCms");
@@ -107,7 +119,13 @@ describe("persisted credential homologation authentication check", () => {
     await s.check(s.fingerprint()); expect(s.fetchFn).toHaveBeenCalledTimes(2);
   });
   it("bounds per-call hangs and reports each timeout without leaking details", async () => {
-    vi.useFakeTimers(); const s = setup(); s.fetchFn.mockImplementation((_url, init) => new Promise((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new DOMException("SECRET", "TimeoutError"))); }));
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const s = setup(); s.fetchFn.mockImplementation((_url, init) => new Promise((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new DOMException("SECRET", "TimeoutError"))); }));
     const pending = s.check(s.fingerprint()); await vi.advanceTimersByTimeAsync(25100);
     expect((await pending).services.map(r => r.status)).toEqual(["timeout", "timeout"]);
   });

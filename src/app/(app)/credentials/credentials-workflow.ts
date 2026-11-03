@@ -1,3 +1,4 @@
+import type { ArcaEnvironment } from "@/adapters/arca/constants";
 import { HOMOLOGACION_UI_MS } from "@/adapters/arca/timeouts";
 import type { CertificateInfo } from "@/lib/credentials/pem";
 import type { ConnectionReport } from "@/lib/credentials/connection-check";
@@ -20,6 +21,7 @@ export function createCredentialsWorkflow(
   certificate: CertificateInfo | null,
   changed: (state: CredentialsState) => void,
   dependencies: { request: typeof fetch; saved: () => void },
+  environment: ArcaEnvironment | null = "homologacion",
 ) {
   let state = initialCredentialsState(certificate);
   let version = 0;
@@ -28,7 +30,7 @@ export function createCredentialsWorkflow(
   const cancel = () => { version++; controller?.abort(); };
 
   async function check() {
-    if (state.saving || state.checking || !state.certificate) return;
+    if (!environment || state.saving || state.checking || !state.certificate) return;
     const fingerprint = state.certificate.fingerprint;
     const current = ++version;
     const abort = new AbortController(); controller = abort;
@@ -41,10 +43,10 @@ export function createCredentialsWorkflow(
       });
       if (!response.ok) throw new Error("check_failed");
       const result = await response.json() as ConnectionReport;
-      if (result.certificate?.fingerprint !== fingerprint || result.environment !== "homologacion") throw new Error("certificate_changed");
+      if (result.certificate?.fingerprint !== fingerprint || result.environment !== environment) throw new Error("certificate_changed");
       if (current === version) update({ report: result });
     } catch {
-      if (current === version) update({ checkError: "No se pudo verificar la autenticación en homologación. Las credenciales guardadas se conservan. Compruebe el entorno y las autorizaciones de ARCA; luego vuelva a probar." });
+      if (current === version) update({ checkError: "No se pudo verificar la autenticación en el ambiente ARCA configurado. Las credenciales guardadas se conservan. Compruebe el entorno y las autorizaciones de ARCA; luego vuelva a probar." });
     } finally {
       clearTimeout(timer);
       if (current === version) update({ checking: false });

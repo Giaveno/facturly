@@ -1,3 +1,5 @@
+import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import type { ArcaEnvironment } from "@/adapters/arca/constants";
 import React from "react";
 import { Building2, Plus } from "lucide-react";
 import { getDb } from "@/lib/db/client";
@@ -13,8 +15,11 @@ const conditions: Record<string, string> = { ri: "Responsable inscripto", monotr
 export default async function ClientsPage() {
   const db = getDb();
   const clients = await listClients(db);
-  const homologationEnabled = process.env.ARCA_ENV === "homologacion";
-  const certificate = homologationEnabled ? await getCredentialInfo(db).catch(() => null) : null;
+  let environment: ArcaEnvironment | undefined;
+  try { environment = resolveArcaEnvironment(process.env); }
+  catch { environment = undefined; }
+  const queryEnabled = environment !== undefined;
+  const certificate = queryEnabled ? await getCredentialInfo(db).catch(() => null) : null;
 
   return <main className="page-content">
     <div className="page-heading"><div><p className="eyebrow">Organización</p><h1>Clientes</h1><p className="lede">Administrá los datos fiscales y las delegaciones de las empresas con las que trabajás.</p></div><span className="count-badge">{clients.length} empresas</span></div>
@@ -23,9 +28,9 @@ export default async function ClientsPage() {
       {clients.length === 0 ? <div className="empty-state"><strong>Todavía no hay clientes registrados.</strong><p>Creá una empresa emisora para poder cargar comprobantes.</p></div> : <div className="client-grid">{clients.map(client => <article className="surface client-card" key={client.id}>
         <div className="client-card-top"><span className="client-card-icon"><Building2 size={20} aria-hidden="true" /></span><span className={`status-pill ${client.delegationEnabled ? "status-ready" : "status-muted"}`}>{client.delegationEnabled ? "Delegación registrada" : "Sin delegación"}</span></div>
         <h3>{client.razonSocial}</h3><p className="client-cuit">CUIT {client.cuit}</p><dl className="client-fiscal-data"><div><dt>Punto de venta</dt><dd>{String(client.ptoVta).padStart(4, "0")}</dd></div><div><dt>Condición IVA</dt><dd>{conditions[client.condicionIva] ?? client.condicionIva}</dd></div></dl>
-        <details className="client-management"><summary>Administrar empresa</summary><ClientActions clientId={client.id} razonSocial={client.razonSocial} cuit={client.cuit} ptoVta={client.ptoVta} condicionIva={client.condicionIva} delegationEnabled={client.delegationEnabled} fingerprint={certificate?.fingerprint ?? null} homologationEnabled={homologationEnabled} /></details>
+        <details className="client-management"><summary>Administrar empresa</summary><ClientActions clientId={client.id} razonSocial={client.razonSocial} cuit={client.cuit} ptoVta={client.ptoVta} condicionIva={client.condicionIva} delegationEnabled={client.delegationEnabled} fingerprint={certificate?.fingerprint ?? null} homologationEnabled={queryEnabled} environment={environment} /></details>
       </article>)}</div>}
-      <p className="helper-note client-delegation-note">La delegación local registra tu configuración, pero no otorga permisos en ARCA. La autorización debe gestionarse por separado en ARCA.</p>
+      <p className="helper-note client-delegation-note">El certificado del representante puede diferir del CUIT emisor. El modo de desarrollo no determina el ambiente fiscal de ARCA. La delegación local registra tu configuración, pero no otorga permisos en ARCA. La autorización debe gestionarse por separado en ARCA.</p>
     </section>
   </main>;
 }

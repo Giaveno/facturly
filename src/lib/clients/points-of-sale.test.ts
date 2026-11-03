@@ -4,7 +4,7 @@ import { inspectCertificate } from "@/lib/credentials/pem";
 import { encryptPrivateKey, deriveAesKey } from "@/lib/db/credentials";
 import type { StoredCredentials } from "@/lib/db/credentials-repository";
 import type { TaCacheEntry } from "@/adapters/arca/ta-cache";
-import { WSAA_HOMOLOGACION_URL, WSFE_HOMOLOGACION_URL } from "@/adapters/arca/constants";
+import { WSAA_HOMOLOGACION_URL, WSFE_HOMOLOGACION_URL, WSAA_PRODUCTION_URL, WSFE_PRODUCTION_URL } from "@/adapters/arca/constants";
 import { createPointsOfSaleChecker } from "./points-of-sale";
 
 const AES = "01".repeat(32);
@@ -26,9 +26,23 @@ function setup(env: Record<string, string | undefined> = { ARCA_ENV: "homologaci
   return { check, repository, getClient, fetchFn, store, entries, fingerprint, env, setClient: (next: typeof client) => { client = next; }, edit: (patch: Partial<NonNullable<typeof client>>) => { client = { ...client!, ...patch }; }, replace: (next: typeof stored) => { stored = next; } };
 }
 describe("stored client homologation point-of-sale query", () => {
-  it.each(["production", "", undefined, "invalid"])("rejects %s before credentials, client or network", async value => {
+  it.each(["", "Production", " production", "invalid"])("rejects %s before credentials, client or network", async value => {
     const s = setup({ ARCA_ENV: value }); await expect(s.check("client", s.fingerprint)).rejects.toMatchObject({ code: "environment" });
     expect(s.repository.get).not.toHaveBeenCalled(); expect(s.getClient).not.toHaveBeenCalled(); expect(s.fetchFn).not.toHaveBeenCalled();
+  });
+  it("partitions production and default homologation queries without equating representative and emitter", async () => {
+    const s = setup({ ARCA_ENV: "production", AES_KEY: AES, EMISSIONS_ENABLED: "false" });
+    s.entries.set(`${WSAA_PRODUCTION_URL}:${s.fingerprint}:wsfe`, { token: "PROD", sign: "SIGN", expiresAt: Date.now() + 3600000, issuedAt: Date.now() });
+    const result = await s.check("client", s.fingerprint);
+    expect(result).toMatchObject({ environment: "production", client: { cuit: "30710145764" }, configuredPoint: "available_cae" });
+    expect(inspectCertificate(pair.certPem).cuit).not.toBe(result.client.cuit);
+    expect(s.fetchFn.mock.calls[0]?.[0]).toBe(WSFE_PRODUCTION_URL);
+    expect(s.fetchFn.mock.calls[0]?.[1]?.body).toContain("<ar:Cuit>30710145764</ar:Cuit>");
+    delete s.env.ARCA_ENV;
+    expect((await s.check("client", s.fingerprint)).environment).toBe("homologacion");
+    expect(s.fetchFn).toHaveBeenCalledTimes(2);
+    expect(s.fetchFn.mock.calls[1]?.[0]).toBe(WSFE_HOMOLOGACION_URL);
+    expect(s.store.put).not.toHaveBeenCalled();
   });
   it("uses only stored CUIT and trusted endpoint, reuses durable TA, works with emissions disabled", async () => {
     const s = setup(); const result = await s.check("client", s.fingerprint);

@@ -18,6 +18,13 @@ it.each(["fingerprint", "client", "environment"])("rejects response with stale %
   const flow = createPointsOfSaleWorkflow(client, fingerprint, vi.fn(), vi.fn(async () => Response.json(data)));
   await flow.check(); expect(flow.state().report).toBeNull(); expect(flow.state().error).not.toBe("");
 });
+it("accepts only the configured production environment", async () => {
+  const request = vi.fn<typeof fetch>(async () => Response.json({ ...report, environment: "production" }));
+  const flow = createPointsOfSaleWorkflow(client, fingerprint, vi.fn(), request, "production");
+  await flow.check(); expect(flow.state().report?.environment).toBe("production");
+  request.mockResolvedValue(Response.json(report));
+  await flow.check(); expect(flow.state().report).toBeNull(); expect(flow.state().error).not.toBe("");
+});
 it("discards an in-flight response after edit/invalidation or unmount", async () => {
   let resolve!: (response: Response) => void;
   const flow = createPointsOfSaleWorkflow(client, fingerprint, vi.fn(), vi.fn(() => new Promise<Response>(done => { resolve = done; })));

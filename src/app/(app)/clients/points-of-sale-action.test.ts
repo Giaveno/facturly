@@ -6,6 +6,12 @@ import ClientActions from "./client-actions";
 import ClientsForm from "./clients-form";
 import { PointsOfSaleResult } from "./points-of-sale-action";
 const client = { id: "client", cuit: "30710145764", ptoVta: 12345, razonSocial: "TEST", condicionIva: "ri" };
+it("forwards production through client actions and labels the queried environment", () => {
+  const html = renderToStaticMarkup(createElement(ClientActions, { clientId: client.id, ...client, delegationEnabled: false, fingerprint: "a".repeat(64), homologationEnabled: true, environment: "production" }));
+  expect(html).toContain("Consultar puntos de venta en producción"); expect(html).toContain("no emite");
+  const result = renderToStaticMarkup(createElement(PointsOfSaleResult, { report: { environment: "production", client, fingerprint: "a".repeat(64), checkedAt: "2026-10-28", configuredPoint: "available_cae", points: [] } }));
+  expect(result).toContain("Consulta de producción"); expect(result).not.toContain("homologación");
+});
 it("provides a separate explicit query and no-emission/fiscal-readiness disclaimer", () => {
   const html = renderToStaticMarkup(createElement(ClientActions, { clientId: client.id, ...client, delegationEnabled: false, fingerprint: "a".repeat(64), homologationEnabled: true }));
   expect(html).toContain("Consultar puntos de venta en homologación"); expect(html).toContain("no emite"); expect(html).toContain("no crea ni modifica"); expect(html).toContain("no confirma");

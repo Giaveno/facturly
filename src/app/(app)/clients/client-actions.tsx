@@ -1,5 +1,6 @@
 "use client";
 
+import type { ArcaEnvironment } from "@/adapters/arca/constants";
 import React, { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import PointsOfSaleAction from "./points-of-sale-action";
@@ -13,6 +14,7 @@ interface ClientActionsProps {
   delegationEnabled: boolean;
   fingerprint: string | null;
   homologationEnabled: boolean;
+  environment?: ArcaEnvironment;
 }
 
 const CONDICIONES: Array<[string, string]> = [
@@ -100,6 +102,7 @@ export default function ClientActions(props: ClientActionsProps) {
         client={{ id: props.clientId, cuit: props.cuit, ptoVta: props.ptoVta, razonSocial: props.razonSocial, condicionIva: props.condicionIva }}
         fingerprint={props.fingerprint}
         enabled={props.homologationEnabled}
+        environment={props.environment}
         editing={editing}
       />
     </div>
