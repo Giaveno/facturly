@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { AppSelect } from "@/components/ui/app-select";
-import { FileText, LockKeyhole } from "lucide-react";
+import { FileText, LockKeyhole, Plus } from "lucide-react";
 import React, { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { ReviewInvoiceRow } from "@/lib/review/read-model";
@@ -142,7 +142,7 @@ export default function ReviewWorkbench({rows,environment,selectedRowId,batchId,
  const environmentLabel=environment==="production"?"Producción":"Homologación";
  const issuerList=[...new Map(rows.map(r=>[r.clientId,r])).values()];
  return <main className="page-content review-page">
-  <div className="page-heading review-heading"><div><p className="eyebrow">01 / Flujo de trabajo</p><h1>Revisión de comprobantes</h1><p className="lede">Revisión de información, correcciones y confirmación antes de aprobar.</p></div><div className="heading-actions"><label className="issuer-select"><span>Empresa emisora</span><AppSelect value={issuer} disabled={pending} onValueChange={value=>{if(pagination)navigate({company:value==="all"?"":value,batch:""});else setIssuer(value);}} options={[{value:"all",label:"Todas las empresas"}, ...(pagination ? pagination.companies.map(company=>({value:company.id,label:company.name})) : issuerList.map(r=>({value:r.clientId,label:`${r.razonSocial} · CUIT ${r.issuerCuit} · PV ${r.ptoVta}`})))]} /></label><Link className="btn" href="/">+ Nueva carga</Link></div></div>
+  <div className="page-heading review-heading"><div><h1>Revisión de comprobantes</h1><p className="lede">Revisión de información, correcciones y confirmación antes de aprobar.</p></div><div className="heading-actions"><label className="issuer-select"><span>Empresa emisora</span><AppSelect value={issuer} disabled={pending} onValueChange={value=>{if(pagination)navigate({company:value==="all"?"":value,batch:""});else setIssuer(value);}} options={[{value:"all",label:"Todas las empresas"}, ...(pagination ? pagination.companies.map(company=>({value:company.id,label:company.name})) : issuerList.map(r=>({value:r.clientId,label:`${r.razonSocial} · CUIT ${r.issuerCuit} · PV ${r.ptoVta}`})))]} /></label><Link className="btn" href="/"><Plus size={16} aria-hidden="true" />Nueva carga</Link></div></div>
   {batchId && <p className="draft-notice">Lote: {rows[0]?.batchName ?? batchId} · {pagination ? Object.values(pagination.counts).reduce((sum,value)=>sum+value,0) : rows.length} tickets · <Link href="/batches">Volver a Lotes</Link></p>}
   {deletionNotice && <p className="draft-notice" role="status">{deletionNotice}</p>}
   {hasDirty && <p className="draft-notice" role="status">{dirtyIds.length} comprobante(s) con cambios sin guardar. Los borradores se conservan al cambiar de comprobante o filtro.</p>}
