@@ -7,6 +7,7 @@ import { listClients } from "@/lib/clients/clients";
 import { getCredentialInfo } from "@/lib/credentials/service";
 import ClientsForm from "./clients-form";
 import ClientActions from "./client-actions";
+import styles from "./clients.module.css";
 
 export const dynamic = "force-dynamic";
 
@@ -21,8 +22,8 @@ export default async function ClientsPage() {
   const queryEnabled = environment !== undefined;
   const certificate = queryEnabled ? await getCredentialInfo(db).catch(() => null) : null;
 
-  return <main className="page-content">
-    <div className="page-heading"><div><p className="eyebrow">Organización</p><h1>Clientes</h1><p className="lede">Administrá los datos fiscales y las delegaciones de las empresas con las que trabajás.</p></div><span className="count-badge">{clients.length} empresas</span></div>
+  return <main className={`page-content ${styles.page}`}>
+    <div className="page-heading"><div><h1>Clientes</h1><p className="lede">Administrá los datos fiscales y las delegaciones de las empresas con las que trabajás.</p></div><span className="count-badge">{clients.length} empresas</span></div>
     <details className="surface new-client-panel" open={clients.length === 0}><summary><Plus size={17} aria-hidden="true" /><span>Registrar nueva empresa</span></summary><div className="new-client-content"><p className="helper-note">Completá los datos de la empresa emisora y su punto de venta.</p><ClientsForm /></div></details>
     <section className="page-section" aria-labelledby="registered-clients"><h2 id="registered-clients">Empresas registradas</h2>
       {clients.length === 0 ? <div className="empty-state"><strong>Todavía no hay clientes registrados.</strong><p>Creá una empresa emisora para poder cargar comprobantes.</p></div> : <div className="client-grid">{clients.map(client => <article className="surface client-card" key={client.id}>

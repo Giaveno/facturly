@@ -54,22 +54,25 @@ export default function ClientsForm() {
 
   return (
     <form className="form-stack client-create-form" onSubmit={onSubmit}>
-      <label>
-        Razón social
-        <input name="razonSocial" required />
-      </label>
-      <label>
-        CUIT
-        <input name="cuit" required />
-      </label>
-      <label>
-        Punto de venta
-        <input name="ptoVta" type="number" min={1} max={99998} required />
-      </label>
-      <label>
-        Condición frente al IVA
-        <AppSelect name="condicionIva" options={CONDICIONES.map(([value, label]) => ({ value, label }))} />
-      </label>
+      <fieldset>
+        <legend>Datos fiscales</legend>
+        <label>
+          Razón social
+          <input name="razonSocial" required />
+        </label>
+        <label>
+          CUIT
+          <input name="cuit" required />
+        </label>
+        <label>
+          Punto de venta
+          <input name="ptoVta" type="number" min={1} max={99998} required />
+        </label>
+        <label>
+          Condición frente al IVA
+          <AppSelect name="condicionIva" options={CONDICIONES.map(([value, label]) => ({ value, label }))} />
+        </label>
+      </fieldset>
       <label>
         <input name="createDelegation" type="checkbox" defaultChecked />
         Registrar la delegación de servicio web de facturación

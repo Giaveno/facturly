@@ -1,0 +1,62 @@
+.page { min-width: 0; font-family: Arial, sans-serif; }
+.page :global(.page-heading) { margin-bottom: 30px; align-items: flex-start; flex-wrap: wrap; }
+.page :global(.page-heading) h1 { font-size: clamp(28px, 2.6vw, 36px); line-height: 1.15; letter-spacing: -1.2px; }
+.page :global(.lede) { max-width: 60ch; font-size: 14px; margin-top: 12px; }
+.page :global(.count-badge) { margin-top: 4px; padding: 7px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.page :global(.new-client-panel) { padding: 0; }
+.page :global(.new-client-panel) > summary { min-height: 56px; padding: 16px 24px; font-size: 14px; line-height: 1.5; }
+.page :global(.new-client-panel) > summary svg { flex-shrink: 0; }
+.page :global(.new-client-content) { padding: 24px; }
+.page :global(.helper-note) { font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
+.page :global(.new-client-content) > p { margin: 0 0 24px; max-width: 70ch; }
+.page :global(.client-create-form) { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.page :global(.client-create-form) fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 24px; border: 0; border-radius: 0; padding: 0; margin: 0; min-width: 0; }
+.page :global(.client-create-form) legend { padding: 0 0 18px; color: var(--foreground); font-size: 15px; font-weight: 600; }
+.page :global(.form-stack) label { min-width: 0; color: #43505f; font-size: 13px; line-height: 1.5; }
+.page :global(.form-stack) input:not([type=checkbox]), .page :global(.app-select-trigger) { min-width: 0; min-height: 44px; max-width: 100%; font-size: 14px; }
+.page :global(.app-select) { min-width: 0; }
+.page :global(.app-select-trigger) { width: 100%; white-space: normal; height: auto; text-align: left; }
+.page :global(.app-select-trigger) > span { min-width: 0; overflow-wrap: anywhere; }
+.page :global(.form-stack) label:has(input[type=checkbox]) { min-height: 44px; align-items: center; padding: 12px 16px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); }
+.page :global(.form-stack) input[type=checkbox] { width: 18px; height: 18px; margin: 0; }
+.page button { min-height: 44px; max-width: 100%; padding: 10px 16px; font-size: 13px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.page button[type=submit] { color: white; background: var(--blue); border: 1px solid var(--blue); }
+.page button:not(:disabled):hover { border-color: var(--blue); }
+.page button[type=submit]:hover { background: #0e3bb9; }
+.page button:disabled { opacity: .65; cursor: not-allowed; }
+.page button:focus-visible, .page summary:focus-visible, .page input:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.page :global(.page-section) { margin-top: 32px; min-width: 0; }
+.page :global(.page-section) > h2 { font-size: 18px; letter-spacing: -.4px; margin-bottom: 18px; }
+.page :global(.client-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.page :global(.client-card) { padding: 24px; min-width: 0; }
+.page :global(.client-card-top) { gap: 12px; }
+.page :global(.client-card-icon) { width: 40px; height: 40px; }
+.page :global(.status-pill) { font-size: 12px; line-height: 1.5; padding: 5px 10px; white-space: normal; overflow-wrap: anywhere; }
+.page :global(.client-card) h3 { font-size: 19px; line-height: 1.4; letter-spacing: -.4px; margin: 20px 0 6px; overflow-wrap: anywhere; }
+.page :global(.client-cuit) { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.page :global(.client-fiscal-data) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; margin: 24px 0; }
+.page :global(.client-fiscal-data) > div { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.page :global(.client-fiscal-data) dt { font-size: 12px; line-height: 1.5; }
+.page :global(.client-fiscal-data) dd { font-size: 14px; line-height: 1.5; text-align: left; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.page :global(.client-management) { padding-top: 8px; }
+.page :global(.client-management) > summary { min-height: 44px; align-content: center; padding: 10px 0; font-size: 13px; line-height: 1.5; }
+.page :global(.client-actions) { margin-top: 12px; min-width: 0; }
+.page :global(.client-actions) > button { margin: 0 4px 10px 0; }
+.page :global(.client-actions) form { margin: 12px 0 20px; gap: 16px; padding: 18px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.page :global(.points-of-sale-action) { margin-top: 12px; padding-top: 18px; border-top: 1px solid var(--border); min-width: 0; }
+.page :global(.points-of-sale-action) p, .page :global(.points-of-sale-action) li, .page :global(.client-actions) [role=status] { font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
+.page :global(.points-of-sale-action) ul { padding-left: 20px; }
+.page :global(.points-of-sale-action) li + li { margin-top: 10px; }
+.page :global(.client-delegation-note) { margin: 24px 0 0; padding: 16px 20px; border-left: 3px solid #bbc9ed; background: #f3f6fd; color: #43505f; max-width: 85ch; }
+.page :global(.empty-state) { padding: 32px 24px; font-size: 14px; line-height: 1.7; border-radius: 10px; }
+@media (max-width: 1100px) {
+  .page :global(.client-grid) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .page :global(.page-heading) { margin-bottom: 24px; gap: 16px; }
+  .page :global(.new-client-panel) > summary { padding: 16px; }
+  .page :global(.new-client-content), .page :global(.client-card) { padding: 20px 16px; }
+  .page :global(.client-create-form) fieldset { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .page :global(.form-stack) input:not([type=checkbox]), .page :global(.app-select-trigger) { font-size: 16px; }
+  .page :global(.client-delegation-note) { padding: 14px 16px; }
+}
