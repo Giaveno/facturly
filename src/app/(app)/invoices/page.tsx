@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db/client";
 import { countApprovedComprobantes, listIssuedInvoices, listComprobanteTickets, listComprobanteBatches } from "@/lib/invoices/read-model";
 import { formatCentavos } from "@/domain/money";
 import ComprobantesList from "./comprobantes-list";
+import styles from "./invoices.module.css";
 
 /**
  * Invoices page — lists issued invoices (status, client, comprobante type,
@@ -24,18 +25,18 @@ export default async function InvoicesPage() {
   const originalBatches = await listComprobanteBatches(db);
 
   return (
-    <main className="page-content">
-      <div className="page-heading"><div><p className="eyebrow">Comprobantes emitidos</p><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount} comprobantes aprobados</span></div>
+    <main className={`page-content ${styles.page}`}>
+      <div className={`page-heading ${styles.heading}`}><div><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount} comprobantes aprobados</span></div>
       <ComprobantesList originalTickets={originalTickets} originalBatches={originalBatches} />
       {approvedCount === 0 && rows.length === 0 ? (
-        <div className="empty-state"><strong>Todavía no hay facturas emitidas.</strong><p>Las facturas aparecerán acá una vez que se hayan emitido.</p><Link href="/review">Ir a revisión</Link></div>
+        <div className="empty-state"><strong>Todavía no hay facturas emitidas.</strong><p>Las facturas aparecerán acá una vez que se hayan emitido.</p><Link className={styles.primary} href="/review">Ir a revisión</Link></div>
       ) : rows.length > 0 ? (
-        <section className="page-section historical-invoices" aria-label="Históricos, solo lectura"><h2>Históricos, solo lectura</h2><p>Comprobantes del flujo anterior. No se importan ni se reenvían a ARCA.</p><div className="table-wrap"><table>
+        <section className="page-section historical-invoices" aria-label="Históricos, solo lectura"><h2>Históricos, solo lectura</h2><p>Comprobantes del flujo anterior. No se importan ni se reenvían a ARCA.</p><div className="table-wrap" role="region" aria-label="Comprobantes históricos, solo lectura" tabIndex={0}><table>
           <thead>
             <tr>
-              <th>Empresa emisora</th><th>Tipo</th><th>Número</th>
-              <th>CAE</th>
-              <th className="numeric">Importe</th><th>Estado</th><th>PDF</th><th>Ticket</th><th>Lote</th>
+              <th scope="col">Empresa emisora</th><th scope="col">Tipo</th><th scope="col">Número</th>
+              <th scope="col">CAE</th>
+              <th scope="col" className="numeric">Importe</th><th scope="col">Estado</th><th scope="col">PDF</th><th scope="col">Ticket</th><th scope="col">Lote</th>
             </tr>
           </thead>
           <tbody>
