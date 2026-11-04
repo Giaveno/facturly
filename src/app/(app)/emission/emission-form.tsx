@@ -2,6 +2,7 @@
 import { emissionDiagnostic, emissionPhaseLabels } from "@/domain/emission-diagnostic";
 import { fiscalDate } from "@/domain/fiscal-date";
 import { AppSelect } from "@/components/ui/app-select";
+import styles from "./emission-form.module.css";
 
 import { useState, type FormEvent } from "react";
 
@@ -70,19 +71,21 @@ export default function EmissionForm({ environment, companies }: { environment: 
     }
   }
 
-  return <form className="surface form-stack emission-form" onSubmit={submit} aria-label="Formulario de emisión">
-    <p className="helper-note">Clave de idempotencia: <code>{idempotencyKey}</code>. Se reutiliza durante los reintentos de esta emisión.</p>
-    <div className="form-grid">
-      <label>Empresa emisora<AppSelect name="empresaId" required value={form.empresaId} onValueChange={value => update("empresaId", value)} placeholder="Seleccioná una empresa" options={companies.map(company => ({ value: company.id, label: `${company.razonSocial} · CUIT ${company.cuit}` }))} /></label>
+  return <form className={`surface form-stack emission-form ${styles.form}`} onSubmit={submit} aria-label="Formulario de emisión">
+    <p className={styles.keyNote}>Clave de idempotencia: <code>{idempotencyKey}</code>. Se reutiliza durante los reintentos de esta emisión.</p>
+    <fieldset className={styles.section}><legend>Datos del comprobante</legend><div className={styles.fields}>
+      <label className={styles.company}>Empresa emisora<AppSelect name="empresaId" required value={form.empresaId} onValueChange={value => update("empresaId", value)} placeholder="Seleccioná una empresa" options={companies.map(company => ({ value: company.id, label: `${company.razonSocial} · CUIT ${company.cuit}` }))} /></label>
       <label>CUIT emisor<input name="emisorCuit" inputMode="numeric" readOnly value={companies.find((company) => company.id === form.empresaId)?.cuit ?? ""} aria-readonly="true" /></label>
       <label>Tipo<AppSelect name="cbteTipo" value={form.cbteTipo} onValueChange={value => update("cbteTipo", value)} options={[{ value: "1", label: "Factura A" }, { value: "6", label: "Factura B" }, { value: "11", label: "Factura C" }]} /></label>
       <label>Concepto<AppSelect name="concepto" value={form.concepto} onValueChange={value => update("concepto", value)} options={[{ value: "1", label: "Productos" }, { value: "2", label: "Servicios" }, { value: "3", label: "Productos y servicios" }]} /></label>
       <label>Punto de venta<input name="ptoVta" type="number" min="1" required value={form.ptoVta} onChange={(e) => update("ptoVta", e.target.value)} /></label>
       <label>Fecha<input name="fecha" type="date" required value={form.fecha} onChange={(e) => update("fecha", e.target.value)} /></label>
+    </div></fieldset>
+    <fieldset className={styles.section}><legend>Destinatario</legend><div className={styles.fields}><label>Tipo de documento<input name="docTipo" inputMode="numeric" required value={form.docTipo} onChange={(e) => update("docTipo", e.target.value)} /></label><label>Número<input name="docNro" required value={form.docNro} onChange={(e) => update("docNro", e.target.value)} /></label><label>Condición IVA<input name="condicionIvaReceptor" inputMode="numeric" required value={form.condicionIvaReceptor} onChange={(e) => update("condicionIvaReceptor", e.target.value)} /></label></div></fieldset>
+    <fieldset className={styles.section}><legend>Ítems e IVA</legend><div className={styles.itemFields}><label className={styles.description}>Descripción<input required value={item.descripcion} onChange={(e) => setItem({ ...item, descripcion: e.target.value })} /></label><label>Neto (pesos)<input type="number" min="0" step="0.01" required value={item.neto} onChange={(e) => setItem({ ...item, neto: e.target.value })} /></label><label>Alícuota IVA<AppSelect value={item.alicuota} onValueChange={value => setItem({ ...item, alicuota: value })} options={[{ value: "0", label: "0%" }, { value: "10.5", label: "10,5%" }, { value: "21", label: "21%" }, { value: "27", label: "27%" }]} /></label></div></fieldset>
+    <div className={styles.footer}>
+      <button type="submit" disabled={busy || !retryAllowed}>{busy ? "Emitiendo…" : "Emitir comprobante"}</button>
+      {feedback && <p className={styles.feedback} role={feedback.kind === "error" ? "alert" : "status"}>{feedback.text}</p>}
     </div>
-    <fieldset><legend>Destinatario</legend><div className="form-grid"><label>Tipo de documento<input name="docTipo" inputMode="numeric" required value={form.docTipo} onChange={(e) => update("docTipo", e.target.value)} /></label><label>Número<input name="docNro" required value={form.docNro} onChange={(e) => update("docNro", e.target.value)} /></label><label>Condición IVA<input name="condicionIvaReceptor" inputMode="numeric" required value={form.condicionIvaReceptor} onChange={(e) => update("condicionIvaReceptor", e.target.value)} /></label></div></fieldset>
-    <fieldset><legend>Ítems e IVA</legend><div className="form-grid"><label>Descripción<input required value={item.descripcion} onChange={(e) => setItem({ ...item, descripcion: e.target.value })} /></label><label>Neto (pesos)<input type="number" min="0" step="0.01" required value={item.neto} onChange={(e) => setItem({ ...item, neto: e.target.value })} /></label><label>Alícuota IVA<AppSelect value={item.alicuota} onValueChange={value => setItem({ ...item, alicuota: value })} options={[{ value: "0", label: "0%" }, { value: "10.5", label: "10,5%" }, { value: "21", label: "21%" }, { value: "27", label: "27%" }]} /></label></div></fieldset>
-    <button type="submit" disabled={busy || !retryAllowed}>{busy ? "Emitiendo…" : "Emitir comprobante"}</button>
-    {feedback && <p role={feedback.kind === "error" ? "alert" : "status"}>{feedback.text}</p>}
   </form>;
 }
