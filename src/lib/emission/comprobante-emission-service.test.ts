@@ -330,9 +330,9 @@ describe("comprobante emission service", () => {
     const empresa = await company();
     await insertDraft(empresa, "reconcile-race", { estado: "incierto", cbteNro: 1 });
     const key = seriesKey("homologacion", "20123456786", 1, 1);
-    await acquireSeriesClaim(handle.db, key, "expired-owner", Date.now() - 1);
-    await finishSeriesClaim(handle.db, key, "expired-owner", true, Date.now() - 1);
-    const base = new ArcaGatewayFake(undefined, () => new Date());
+    await acquireSeriesClaim(handle.db, key, "expired-owner", now().getTime() - 1);
+    await finishSeriesClaim(handle.db, key, "expired-owner", true, now().getTime() - 1);
+    const base = new ArcaGatewayFake(undefined, now);
     let consultStarted!: () => void;
     const started = new Promise<void>((resolve) => { consultStarted = resolve; });
     let releaseConsult!: () => void;
@@ -349,11 +349,11 @@ describe("comprobante emission service", () => {
       },
       issueInvoice: base.issueInvoice.bind(base),
     };
-    const recovery = recoverSeriesClaim({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now: () => new Date(), uncertainGraceMs: 0 }, {
+    const recovery = recoverSeriesClaim({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 }, {
       key, environment: "homologacion", emisorCuit: "20123456786", ptoVta: 1, cbteTipo: 1,
     });
     await started;
-    const emission = emitComprobante({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now: () => new Date(), uncertainGraceMs: 0 }, input(empresa, "after-reconcile-race"));
+    const emission = emitComprobante({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 }, input(empresa, "after-reconcile-race"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     releaseConsult();
     await recovery;
