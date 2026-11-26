@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -31,6 +32,52 @@ function renderForm(environment: "production" | "homologacion" | null, loaded: b
   return renderToStaticMarkup(createElement(CredentialsForm, { environment, initialCertificate: loaded ? certificate : null }));
 }
 
+const css = readFileSync(new URL("./credentials.module.css", import.meta.url), "utf8");
+const [desktopCss = "", mobileCss = ""] = css.split("@media (max-width: 760px)");
+
+function rule(source: string, selector: string) {
+  const start = source.indexOf(`${selector} {`);
+  expect(start, `Missing CSS selector ${selector}`).toBeGreaterThanOrEqual(0);
+  return source.slice(start, source.indexOf("}", start) + 1);
+}
+
+describe("credentials local prototype styling (structural, not computed layout)", () => {
+  it("uses equal real cards and the original spacing without adding demo cards", () => {
+    expect(rule(desktopCss, ".page")).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(rule(desktopCss, ".page")).toContain("gap: 0 20px");
+    const cards = rule(desktopCss, ".page .summary, .page .upload");
+    for (const declaration of ["padding: 24px", "border: 1px solid #e9e9ed", "border-radius: 11px", "background: #fff", "box-shadow: 0 8px 30px #0a030205"]) expect(cards).toContain(declaration);
+    expect(rule(desktopCss, ".page .metadata")).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+  });
+
+  it("matches the final neutral heading, subtitle and red controls", () => {
+    const heading = rule(desktopCss, ".page .heading h1");
+    for (const declaration of ["font-size: 28px", "font-weight: 750", "line-height: 1.35", "letter-spacing: -1.1px", "color: #0a0302"]) expect(heading).toContain(declaration);
+    expect(rule(desktopCss, ".page .heading")).toContain("margin-bottom: 27px");
+    for (const declaration of ["font-size: 12px", "margin: 7px 0 0", "color: #817b83"]) expect(rule(desktopCss, ".page .lede")).toContain(declaration);
+    expect(rule(desktopCss, ".editor button[type=\"submit\"]")).toContain("background: #e30b21");
+    expect(rule(desktopCss, ".editor button[type=\"submit\"]:hover:not(:disabled)")).toContain("background: #c7071d");
+    expect(rule(desktopCss, ".editor .fields label")).toContain("color: #655b65");
+    expect(rule(desktopCss, ".editor .fields textarea")).toContain("color: #342c34");
+  });
+
+  it("wraps long public identities and keeps diagnostics, warnings and controls visible", () => {
+    expect(rule(desktopCss, ".page .metadata dd")).toContain("overflow-wrap: anywhere");
+    expect(rule(desktopCss, ".editor .report")).toContain("overflow-wrap: anywhere");
+    expect(rule(desktopCss, ".editor .report li")).toContain("border-top: 1px solid #e9e9ed");
+    expect(rule(desktopCss, ".editor button:focus-visible, .editor textarea:focus-visible")).toContain("outline: 3px solid #b6e0f6");
+    expect(css).not.toMatch(/display:\s*none|visibility:\s*hidden|overflow:\s*hidden|text-overflow:\s*ellipsis/);
+  });
+
+  it("stacks real cards and PEM fields at 760px without hiding metadata or actions", () => {
+    expect(rule(mobileCss, ".page")).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(rule(mobileCss, ".page .heading h1")).toContain("font-size: 24px");
+    expect(rule(mobileCss, ".page .heading")).toContain("margin-bottom: 22px");
+    expect(rule(mobileCss, ".editor .fields")).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(rule(mobileCss, ".editor button")).toContain("width: 100%");
+  });
+});
+
 describe("credentials public SSR presentation (not browser layout verification)", () => {
   it("shows the direct heading and groups every public metadata label with its value", async () => {
     fixture.certificate = certificate;
@@ -51,6 +98,20 @@ describe("credentials public SSR presentation (not browser layout verification)"
     expect(html).toContain("Entorno configurado: producción. ");
     expect(html).toContain(environmentWarning);
     expect(html).not.toContain("BEGIN PRIVATE");
+  });
+
+  it("does not infer expiry or connection from incomplete public metadata", async () => {
+    fixture.certificate = { ...certificate, notAfter: "", fingerprint: "0123456789abcdef".repeat(16) };
+    fixture.environment = "production";
+    const html = renderToStaticMarkup(await Page());
+    expect(html).toMatch(/<dt>Vencimiento<\/dt><dd[^>]*><\/dd>/);
+    expect(html).toContain(fixture.certificate.fingerprint);
+    expect(html).toContain(representativeWarning);
+    expect(html).toContain(authenticationWarning);
+    expect(html).not.toContain("Autenticación verificada");
+    expect(html).not.toContain("No conectado");
+    expect(html).toContain("Guardar credenciales");
+    expect(html).toContain("Probar conexión en producción");
   });
 
   it("keeps the empty state, initial upload and representative warning", async () => {
