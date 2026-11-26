@@ -6,13 +6,24 @@ import LookupForm from "./lookup-form";
 import type { PadronLookupReport } from "@/lib/padron/lookup";
 const fingerprint = "a".repeat(64);
 afterEach(() => vi.useRealTimers());
-const report: PadronLookupReport = { cuit: "30710145764", fingerprint, environment: "homologacion", checkedAt: "2026-10-28T00:00:00Z", authentication: "authenticated", dataResponse: "received", status: "found", condition: "ri", reason: "explicit_tax", razonSocial: "TEST SA" };
-function setup(fetchFn = vi.fn<typeof fetch>(async () => Response.json(report))) {
+const report: PadronLookupReport = { cuit: "30710145764", fingerprint, environment: "homologacion", source: "ws_sr_constancia_inscripcion", fiscalProfile: { monotributoCategory: null, activities: [] }, checkedAt: "2026-10-28T00:00:00Z", authentication: "authenticated", dataResponse: "received", status: "found", condition: "ri", reason: "explicit_tax", razonSocial: "TEST SA" };
+function setup(fetchFn = vi.fn<typeof fetch>(async () => Response.json(report)), environment: PadronLookupReport["environment"] = "homologacion") {
   let state = initialLookupState;
-  const workflow = createLookupWorkflow(fingerprint, next => { state = next; }, fetchFn);
+  const workflow = createLookupWorkflow(fingerprint, next => { state = next; }, fetchFn, environment);
   workflow.setCuit("30-71014576-4");
   return { workflow, fetchFn, get state() { return state; } };
 }
+it("accepts a validated production profile without labeling it test data", async () => {
+  const production: PadronLookupReport = { ...report, environment: "production", fiscalProfile: { monotributoCategory: { category: "B", id: 11, description: "B LOCACIONES DE SERVICIO", period: "202408" }, activities: [{ id: 620100, period: "201904" }] } };
+  const s = setup(vi.fn(async () => Response.json(production)), "production");
+  await s.workflow.check(); expect(s.state.report).toEqual(production); expect(s.state.error).toBeNull();
+});
+it("rejects invalid profile fields and missing provenance instead of displaying invented values", async () => {
+  for (const patch of [{ source: "unknown" }, { fiscalProfile: { monotributoCategory: { category: "L", id: 11, description: "L", period: "202408" }, activities: [] } }, { fiscalProfile: { monotributoCategory: null, activities: [{ id: "620100", period: "201904" }] } }]) {
+    const s = setup(vi.fn(async () => Response.json({ ...report, ...patch })));
+    await s.workflow.check(); expect(s.state.report).toBeNull(); expect(s.state.error).toBeTruthy();
+  }
+});
 it("submits normalized CUIT and public identity; clears prior result on edit/new request", async () => {
   const s = setup(); await s.workflow.check(); expect(s.state.report).toEqual(report);
   expect(s.fetchFn.mock.calls[0]![0]).toBe("/api/padron/lookup"); expect(JSON.parse(String(s.fetchFn.mock.calls[0]![1]?.body))).toEqual({ cuit: report.cuit, fingerprint });
@@ -20,7 +31,7 @@ it("submits normalized CUIT and public identity; clears prior result on edit/new
 });
 it("rejects invalid input and stale/forged result identity; never trusts error text", async () => {
   const s = setup(); s.workflow.setCuit("abc30710145764"); await s.workflow.check(); expect(s.fetchFn).not.toHaveBeenCalled(); expect(s.state.error).toBeTruthy();
-  for (const patch of [{ cuit: "20123456786" }, { fingerprint: "b".repeat(64) }, { environment: "production" }, { condition: "consumidorFinal" }, { reason: "invented" }]) {
+  for (const patch of [{ cuit: "20123456786" }, { fingerprint: "b".repeat(64) }, { environment: "invalid" }, { environment: "production" }, { condition: "consumidorFinal" }, { reason: "invented" }]) {
     const s = setup(vi.fn(async () => Response.json({ ...report, ...patch }))); await s.workflow.check(); expect(s.state.report).toBeNull(); expect(s.state.error).toBeTruthy();
   }
   const failure = setup(vi.fn(async () => Response.json({ error: "SECRET faultstring", code: "upstream", diagnostic: { stage: "padron", category: "provider-errors", providerCodes: [602], message: "SECRET" } }, { status: 502 })));

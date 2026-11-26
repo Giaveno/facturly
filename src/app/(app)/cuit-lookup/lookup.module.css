@@ -1,38 +1,35 @@
-.page { min-width: 0; }
-.page .heading { margin-bottom: 30px; align-items: flex-start; }
-.page .heading h1 { font-size: clamp(28px, 2.6vw, 36px); line-height: 1.15; letter-spacing: -1.2px; }
-.heading :global(.lede) { max-width: 60ch; font-size: 14px; margin-top: 12px; }
-.lookup { display: grid; gap: 24px; min-width: 0; max-width: 960px; }
-.lookup p { margin: 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-.lookup .notice { display: grid; gap: 8px; padding: 20px 24px; border: 1px solid #bbc9ed; border-left: 3px solid var(--blue); border-radius: 6px; background: var(--blue-soft); }
-.notice p { max-width: 78ch; color: #43505f; }
-.notice p[role="note"] { color: var(--blue); font-size: 14px; }
-.workspace { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 28px; align-items: start; }
-.form { display: grid; gap: 12px; min-width: 0; padding: 28px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.form label { font-size: 14px; font-weight: 600; color: var(--foreground); }
-.form input { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid #cfd5dc; border-radius: 6px; background: white; color: var(--foreground); font-size: 16px; font-variant-numeric: tabular-nums; }
-.form .help { color: var(--muted); font-size: 12px; }
-.form button { justify-self: start; min-height: 44px; max-width: 100%; margin-top: 8px; padding: 10px 18px; border: 1px solid var(--blue); border-radius: 6px; background: var(--blue); color: white; font-size: 13px; font-weight: 600; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
-.form button:not(:disabled):hover { background: #0e3bb9; border-color: #0e3bb9; }
-.form input:focus-visible, .form button:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.page { min-width: 0; color: #0a0302; }
+.page .heading { margin-bottom: 27px; align-items: flex-start; }
+.page .heading h1 { font-size: 28px; font-weight: 750; line-height: 1.35; letter-spacing: -1.1px; overflow-wrap: anywhere; }
+.heading :global(.lede) { max-width: 60ch; color: #817b83; font-size: 12px; margin-top: 7px; line-height: 1.7; }
+.lookup { display: grid; gap: 20px; min-width: 0; width: 100%; max-width: 600px; }
+.lookup p { margin: 0; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.lookup .notice { display: grid; gap: 8px; padding: 13px 15px; border: 1px solid #dcebf6; border-left: 3px solid #b6e0f6; border-radius: 7px; background: #f0f8fe; }
+.notice p { max-width: 78ch; color: #655b65; }
+.notice p[role="note"] { color: #55778f; font-size: 12px; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 7px 18px; min-width: 0; padding: 23px; border: 1px solid #e9e9ed; border-radius: 11px; background: #fff; box-shadow: 0 8px 30px #0a030205; }
+.form label { grid-column: 1 / -1; font-size: 11px; font-weight: 550; color: #655b65; }
+.form input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 39px; padding: 10px 12px; border: 1px solid #e4dce9; border-radius: 6px; background: #fff; color: #342c34; font-size: 12px; font-variant-numeric: tabular-nums; }
+.form .help { grid-column: 1 / -1; margin-top: 7px; color: #817b83; font-size: 12px; }
+.form button { grid-area: 2 / 2; justify-self: start; min-width: 0; min-height: 39px; max-width: 100%; padding: 10px 15px; border: 1px solid #e30b21; border-radius: 7px; background: #e30b21; box-shadow: 0 3px 7px #e30b2112; color: #fff; font-size: 11px; font-weight: 600; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+.form button:not(:disabled):hover { background: #c7071d; border-color: #c7071d; }
+.form input:focus-visible, .form button:focus-visible { outline: 3px solid #4e829f; outline-offset: 3px; }
+.form input:focus-visible { border-color: #86bad8; box-shadow: 0 0 0 3px #b6e0f630; }
 .form button:disabled { opacity: .5; cursor: not-allowed; }
-.form input:disabled { background: var(--background); color: var(--muted); cursor: not-allowed; }
-.boundaries { display: grid; gap: 16px; min-width: 0; padding: 16px 0; color: var(--muted); }
-.boundaries .unavailable { padding-bottom: 16px; border-bottom: 1px solid var(--border); color: var(--foreground); font-weight: 600; }
-.lookup .error { padding: 16px 20px; border: 1px solid var(--danger); border-left-width: 3px; border-radius: 6px; background: var(--surface); color: var(--danger); }
-.result { display: grid; gap: 12px; min-width: 0; padding: 28px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.result h2 { margin: 0 0 4px; font-size: 18px; line-height: 1.4; letter-spacing: -.4px; }
+.form input:disabled { background: #f6f7f9; color: #817b83; cursor: not-allowed; }
+.boundaries { display: grid; gap: 12px; min-width: 0; padding-left: 15px; border-left: 2px solid #e9e9ed; color: #817b83; }
+.boundaries .unavailable { padding-bottom: 12px; border-bottom: 1px solid #e9e9ed; color: #655b65; font-weight: 600; }
+.lookup .error { padding: 13px 15px; border: 1px solid #f6d8df; border-left: 3px solid #e30b21; border-radius: 7px; background: #fff1f3; color: #c30a21; }
+.result { display: grid; gap: 12px; min-width: 0; padding: 23px; border: 1px solid #e9e9ed; border-radius: 11px; background: #fff; box-shadow: 0 8px 30px #0a030205; }
+.result h2 { margin: 0 0 4px; font-size: 17px; font-weight: 750; line-height: 1.4; letter-spacing: -.4px; overflow-wrap: anywhere; }
 .result p { max-width: 78ch; }
-.result p:last-child { padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
-@media (max-width: 1200px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .boundaries { padding: 0 0 0 18px; border-left: 2px solid var(--border); }
-  .boundaries p { max-width: 72ch; }
-}
-@media (max-width: 720px) {
-  .page .heading { margin-bottom: 24px; }
-  .lookup { gap: 20px; }
-  .lookup .notice { padding: 16px; }
-  .form, .result { padding: 20px 16px; }
-  .form button { justify-self: stretch; width: 100%; }
+.result p:last-child { padding-top: 16px; border-top: 1px solid #e9e9ed; color: #817b83; font-size: 12px; }
+@media (max-width: 760px) {
+  .page .heading { margin-bottom: 22px; }
+  .page .heading h1 { font-size: 24px; }
+  .heading :global(.lede) { font-size: 11px; }
+  .form { grid-template-columns: minmax(0, 1fr); }
+  .form, .result { padding: 20px; }
+  .form button { grid-area: auto; grid-row: 4; justify-self: stretch; width: 100%; }
 }

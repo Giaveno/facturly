@@ -15,15 +15,26 @@ it("requires same origin and authentication before DB", async () => {
   expect(requireAccountantSession).not.toHaveBeenCalled();
   vi.mocked(requireAccountantSession).mockRejectedValue(new UnauthorizedError()); expect((await POST(req())).status).toBe(401); expect(getDb).not.toHaveBeenCalled();
 });
-it.each(["production", "invalid", ""])('rejects %s before DB/network', async env => {
+it.each(["invalid", ""])('rejects %s before DB/network', async env => {
   vi.stubEnv("ARCA_ENV", env); expect((await POST(req())).status).toBe(409); expect(getDb).not.toHaveBeenCalled(); expect(lookupCuit).not.toHaveBeenCalled();
+});
+it("supports production only after the same authorization and origin checks", async () => {
+  vi.stubEnv("ARCA_ENV", "production");
+  const report = { cuit: "30710145764", fingerprint, environment: "production", source: "ws_sr_constancia_inscripcion", checkedAt: "2026-01-01T00:00:00Z", authentication: "authenticated", dataResponse: "received", status: "found", condition: "ri", reason: "explicit_tax", fiscalProfile: { monotributoCategory: null, activities: [] } } satisfies Awaited<ReturnType<typeof lookupCuit>>;
+  vi.mocked(lookupCuit).mockResolvedValue(report);
+  expect((await POST(req("https://evil.example.com"))).status).toBe(403);
+  expect(lookupCuit).not.toHaveBeenCalled();
+  const response = await POST(req());
+  expect(response.status).toBe(200); expect(await response.json()).toEqual(report);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(requireAccountantSession).toHaveBeenCalledTimes(1);
 });
 it("validates exact target+fingerprint contract, no request-controlled represented CUIT/services/endpoints", async () => {
   for (const body of [{}, { cuit: "bad", fingerprint }, { cuit: "30710145765", fingerprint }, { cuit: "abc30710145764", fingerprint }, { cuit: "30710145764", fingerprint: "bad" }, { cuit: "30710145764", fingerprint, cuitRepresentada: "20123456786" }, { cuit: "30710145764", fingerprint, url: "https://evil" }]) expect((await POST(req(undefined, body))).status).toBe(400);
   expect(lookupCuit).not.toHaveBeenCalled(); expect(getDb).not.toHaveBeenCalled();
 });
 it("passes normalized lookup target and returns uncached response", async () => {
-  vi.mocked(lookupCuit).mockResolvedValue({ cuit: "30710145764", fingerprint, environment: "homologacion", checkedAt: "2026-01-01T00:00:00Z", authentication: "authenticated", dataResponse: "received", status: "found", condition: "ri", reason: "explicit_tax" });
+  vi.mocked(lookupCuit).mockResolvedValue({ cuit: "30710145764", fingerprint, environment: "homologacion", source: "ws_sr_constancia_inscripcion", fiscalProfile: { monotributoCategory: null, activities: [] }, checkedAt: "2026-01-01T00:00:00Z", authentication: "authenticated", dataResponse: "received", status: "found", condition: "ri", reason: "explicit_tax" });
   const res = await POST(req()); expect(res.status).toBe(200); expect(res.headers.get("cache-control")).toContain("no-store"); expect(lookupCuit).toHaveBeenCalledWith({}, process.env, "30710145764", fingerprint);
 });
 it("bounds oversized, malformed and unfinished request streams before DB access", async () => {
