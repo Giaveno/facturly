@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "chosen": "02-operations-panel.html",
+  "handoffs": {
+    "01-guided-upload.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-11-05T18:17:25.072Z",
+      "startedAt": "2026-11-05T18:37:11.753Z",
+      "implementedAt": null,
+      "note": "Rediseño aplicado y comprobado en Chromium a 1440 y 390 px; 32 pruebas enfocadas y TypeScript correctos. Capturas revisadas. Suite completa final en ejecución; sin ARCA, base real ni emisiones."
+    },
+    "02-operations-panel.html": {
+      "status": "implemented",
+      "queued": true,
+      "sentAt": "2026-11-05T18:18:19.232Z",
+      "startedAt": "2026-11-05T18:43:30.279Z",
+      "implementedAt": "2026-11-05T18:49:46.777Z",
+      "note": "Panel compacto implementado y verificado en Chromium a 1440/390 px; suite completa, TypeScript, lint y diffcheck correctos. La nueva edición/aprobación desde vista previa se implementa como un cambio funcional separado; sin emisiones reales."
+    }
+  }
+}

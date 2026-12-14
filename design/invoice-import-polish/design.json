@@ -1,0 +1,27 @@
+{
+  "title": "Invoice import and action polish",
+  "brief": "Design-only study for Importar Excel and Facturas actions. Preserve the captured Facturly palette and system typography, unify 44px button targets, and keep preview, confirmation and fiscal boundaries explicit. Recommended: 01-guided-upload.html, the closest fit to the existing import flow. All data and interactions are simulated; no production implementation is included.",
+  "artboards": [
+    {
+      "file": "01-guided-upload.html",
+      "title": "Guided upload with help sidebar — recommended",
+      "tradeoff": "Closest to the existing app and easiest to implement: company, template and file lead into the existing preview. Persistent help improves first use but takes more vertical space on mobile.",
+      "width": 1440,
+      "height": 1200
+    },
+    {
+      "file": "02-operations-panel.html",
+      "title": "Compact operations panel",
+      "tradeoff": "Prioritizes repeat users and table space with compact inline controls. Guidance is less prominent. Horizontal navigation is illustrative only and would add scope if adopted in production.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "03-staged-stepper.html",
+      "title": "Staged import stepper",
+      "tradeoff": "Shows one decision at a time and emphasizes preview before confirmation. Adds clicks, hidden panels and focus management beyond the current single-page flow; preview appears after the simulated Vista previa action.",
+      "width": 1440,
+      "height": 1100
+    }
+  ]
+}
