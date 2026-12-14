@@ -2,6 +2,8 @@
 
 **Estado: no habilitar facturación real por lotes.** La aplicación puede correrse localmente y ensayarse con datos sintéticos. Eso no habilita producción fiscal ni certifica la instalación de destino.
 
+Ver el [checklist de salida a producción](checklist-salida-produccion.md) para distinguir los controles de consulta, piloto individual y lotes.
+
 ## Preparar y arrancar
 
 1. Anotar la revisión de código, las versiones de Node, pnpm e Inngest, y el perfil que se va a usar. **Local** describe dónde corre la web; no indica a qué base se conecta ni en qué ambiente fiscal emite. Comprobar los tres por separado, sin copiar claves, certificados ni cadenas de conexión.
@@ -24,7 +26,7 @@ Para el ensayo fiscal usar únicamente un gateway simulado y el [ensayo aislado 
 | Autorización incierta | No reenviar. Escalar para [conciliación de la reserva](emision-arca.md#recuperar-una-serie) por consulta en el mismo ambiente, emisor, punto de venta y tipo. Si falta evidencia, conservar el bloqueo. |
 | Intento cerrado y reintento disponible | **Reintentar solicitud original**. Verificar que no cambió el ambiente ni la selección, y que los comprobantes terminados no se vuelvan a enviar. |
 
-Si se perdió la cola y no llegó el cierre del intento, el bloqueo es intencional. Registrar la referencia y el último estado, conservar los logs sin secretos y escalar. No modificar `failed_at`, borrar reservas o recrear el lote para forzar el avance.
+Si se perdió la cola y no llegó el cierre, pausar la emisión en todos los procesos. En la instalación operativa, con el mismo entorno, usar **Lotes → Recuperar lote interrumpido → Recuperar sin emitir**. Si la serie está en uso, esperar el período de seguridad. Si no se puede conciliar, conservar el bloqueo y escalar con la referencia y los registros sin secretos. No modificar `failed_at`, borrar reservas o recrear el lote para forzar el avance.
 
 ## Criterios de salida
 
