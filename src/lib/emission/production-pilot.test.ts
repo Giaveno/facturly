@@ -128,7 +128,8 @@ it("retains explicit approval and snapshot requirements for the selected ticket"
 it("rejects a delayed approved ticket when its reviewed content changes", async () => {
   const deps = await reviewed();
   const [invoice] = await deps.db.select().from(invoices).where(eq(invoices.id, deps.invoice.id));
-  await deps.db.update(ocrRows).set({ fields: { name: "Changed after approval", amount: 100000, date: "2026-10-29" } }).where(eq(ocrRows.id, invoice!.ocrRowId));
+  if (!invoice?.ocrRowId) throw new Error("Expected OCR pilot fixture");
+  await deps.db.update(ocrRows).set({ fields: { name: "Changed after approval", amount: 100000, date: "2026-10-29" } }).where(eq(ocrRows.id, invoice.ocrRowId));
   const issue = vi.spyOn(deps.gateway, "issueInvoice");
   const last = vi.spyOn(deps.gateway, "ultimoAutorizado");
   await expect(emitReviewedInvoice(deps, deps.invoice.id)).rejects.toThrow("La aprobación cambió; revise nuevamente los datos antes de emitir.");

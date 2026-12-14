@@ -2,6 +2,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import AppLayout from "../src/app/(app)/layout";
 import Home from "../src/app/(app)/page";
+import ImportForm from "../src/app/(app)/invoice-import/import-form";
+import { ReservedAttempts } from "../src/app/(app)/invoices/reserved-attempts";
 import ClientsPage from "../src/app/(app)/clients/page";
 import InvoicesPage from "../src/app/(app)/invoices/page";
 import CredentialsPage from "../src/app/(app)/credentials/page";
@@ -10,9 +12,18 @@ import LookupPage from "../src/app/(app)/cuit-lookup/page";
 import ReviewPage from "../src/app/(app)/review/page";
 import LoginPage from "../src/app/login/page";
 import "../src/app/globals.css";
+import invoiceStyles from "../src/app/(app)/invoices/invoices.module.css";
 
 const pages: Record<string, () => Promise<React.JSX.Element>> = {
   "/": Home,
+  "/invoice-import": async () => <ImportForm clients={[
+    { id: "visual-issuer-one", razonSocial: "Empresa de demostración", cuit: "20123456786" },
+    { id: "visual-issuer-two", razonSocial: "Otra empresa de demostración", cuit: "20123456786" },
+  ]} />,
+  "/invoice-actions": async () => <main className={`page-content ${invoiceStyles.page}`}><h1>Reservas sintéticas</h1><ReservedAttempts enabled rows={[
+    { invoiceId: "synthetic-eligible", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 1, importeTotalCentavos: 100, canConsult: true },
+    { invoiceId: "synthetic-disabled", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 2, importeTotalCentavos: 100, canConsult: false },
+  ]} /></main>,
   "/clients": ClientsPage,
   "/invoices": InvoicesPage,
   "/credentials": CredentialsPage,

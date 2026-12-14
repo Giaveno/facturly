@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The routes are thin handlers over already-tested services; here we mock their
 // dependencies to prove the route-level behaviors: W5 (UUID → 400), C6 (auth
-// seam → 401), W4 (opaque 500), and C4 (approve sends the emit event).
+// seam → 401), W4 (opaque 500), and C4 (approve never sends an emit event).
 vi.mock("@/lib/auth/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth/session")>();
   return { ...actual, requireAccountantSession: vi.fn() };
@@ -148,7 +148,7 @@ describe("invoice approve/reject routes — W5, C6, W4, C4", () => {
     expect(typeof body.correlationId).toBe("string");
   });
 
-  it("C4: a successful approve sends the emit event with idempotencyKey = invoice id", async () => {
+  it("C4: a successful approve stays pending issuance without sending an emit event", async () => {
     vi.mocked(requireAccountantSession).mockImplementation(async () => {});
     vi.mocked(getDb).mockReturnValue({} as never);
     vi.mocked(buildArcaGateway).mockReturnValue({} as never);
@@ -163,10 +163,7 @@ describe("invoice approve/reject routes — W5, C6, W4, C4", () => {
     expect(body).toEqual({ id: VALID_UUID, status: "APPROVED" });
     expect(approveInvoice).toHaveBeenCalledWith({}, {}, VALID_UUID, undefined, expect.objectContaining({amount:100,name:"Payer",issuerName:"Issuer"}), "homologacion");
 
-    expect(inngest.send).toHaveBeenCalledWith({
-      name: "emit/batch.requested",
-      data: { invoiceIds: [VALID_UUID], idempotencyKey: VALID_UUID },
-    });
+    expect(inngest.send).not.toHaveBeenCalled();
   });
 
   it("C4: a successful reject does NOT emit", async () => {

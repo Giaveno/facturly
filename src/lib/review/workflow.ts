@@ -1,4 +1,7 @@
+import { validateComprobante, ComprobanteValidationError } from "@/domain/comprobantes";
 import { fiscalDate } from "@/domain/fiscal-date";
+import { loadExcelReviewSource, type ReviewSourceRow } from "@/lib/invoice-import/source";
+import { assertArcaDateWindow, ComprobanteEmissionError } from "@/lib/emission/comprobante-emission-service";
 /**
  * Review workflow — the SERVER-SIDE invoice status machine.
  *
@@ -74,7 +77,7 @@ export type Clock = () => Date;
 
 export interface InvoiceContext {
   invoice: typeof invoices.$inferSelect;
-  row: typeof ocrRows.$inferSelect;
+  row: ReviewSourceRow;
   client: typeof clients.$inferSelect;
 }
 
@@ -89,11 +92,8 @@ export async function loadInvoiceContext(
     .where(eq(invoices.id, invoiceId));
   if (!invoice) throw new Error(`No invoice with id ${invoiceId}`);
 
-  const [row] = await db
-    .select()
-    .from(ocrRows)
-    .where(eq(ocrRows.id, invoice.ocrRowId));
-  if (!row) throw new Error(`No OCR row for invoice ${invoiceId}`);
+  const row = invoice.excelRowId ? await loadExcelReviewSource(db, invoice.excelRowId) : invoice.ocrRowId ? (await db.select().from(ocrRows).where(eq(ocrRows.id, invoice.ocrRowId)))[0] : null;
+  if (!row) throw new Error(`No source row for invoice ${invoiceId}`);
 
   const [client] = await db
     .select()
@@ -182,7 +182,7 @@ async function markInvoiceReviewedLocked(
     .update(invoices)
     .set({ status: "REVIEWED", importeTotalCentavos: row.fields.amount })
     .where(eq(invoices.id, invoiceId));
-  await writeAudit(db,{actor:"accountant",action:"invoice.reviewed",invoiceId,rowId:row.id,payload:{source:"manual_validation",previousRowStatus:row.status,fields:row.fields,cuit:row.cuit}});
+  await writeAudit(db,{actor:"accountant",action:"invoice.reviewed",invoiceId,rowId:invoice.ocrRowId,payload:{source:row.source ? "excel_validation" : "manual_validation",previousRowStatus:row.status,fields:row.fields,cuit:row.cuit}});
   return { id: invoiceId, status: "REVIEWED" };
 }
 
@@ -229,6 +229,15 @@ async function approveInvoiceLocked(
   }
 
   assertReviewReady(invoiceId, row, client.condicionIva);
+  if (row.source) {
+    try { assertArcaDateWindow(row.source.data.date, clock()); }
+    catch (error) {
+      if (!(error instanceof ComprobanteEmissionError)) throw error;
+      const invalidDate = new InvoiceStateError(invoiceId, invoice.status, "approve", error.message);
+      invalidDate.publicMessage = error.message;
+      throw invalidDate;
+    }
+  }
 
   const approvalSnapshot = createApprovalSnapshot(row,client,environment);
   if (expected && !matchesApprovalSnapshot(expected,approvalSnapshot)) {
@@ -264,7 +273,38 @@ async function approveInvoiceLocked(
   const decision = cbteTipo(client.condicionIva, condicion);
   const fiscal = buildReviewFiscalData({ ...row, issuerCondition: client.condicionIva }, condicion);
   const amounts = fiscal.amounts;
-  const today = fiscalDate(clock());
+  const today = row.source?.data.date ?? fiscalDate(clock());
+  if (row.source) {
+    if (client.condicionIva === "consumidorFinal") throw new InvoiceStateError(invoiceId, invoice.status, "approve", "invalid issuer condition");
+    try {
+      validateComprobante({
+        emisorCuit: client.cuit,
+        emisorCondicionIva: client.condicionIva,
+        ambiente: environment === "production" ? "produccion" : "homologacion",
+        ptoVta: client.ptoVta,
+        cbteTipo: decision.cbteTipo,
+        concepto: fiscal.concepto,
+        fecha: today,
+        serviceFrom: fiscal.serviceFrom,
+        serviceTo: fiscal.serviceTo,
+        paymentDue: fiscal.paymentDue,
+        docTipo: fiscal.receptorDocTipo,
+        docNro: String(fiscal.receptorDocNro),
+        condicionIvaReceptor: fiscal.condicionIvaReceptorId ?? 0,
+        importeNetoCentavos: amounts.net,
+        importeIvaCentavos: amounts.iva,
+        importeTotalCentavos: amounts.total,
+        importeExentoCentavos: 0,
+        importeTributosCentavos: 0,
+        items: fiscal.items ?? [],
+      });
+    } catch (error) {
+      if (!(error instanceof ComprobanteValidationError)) throw error;
+      const stateError = new InvoiceStateError(invoiceId, invoice.status, "approve", error.message);
+      stateError.publicMessage = "Los datos fiscales del comprobante o del emisor no son válidos. Revise la configuración y los importes antes de aprobar.";
+      throw stateError;
+    }
+  }
 
   const [updated] = await db
     .update(invoices)
@@ -293,7 +333,7 @@ async function approveInvoiceLocked(
     actor: "system",
     action: "invoice.approved",
     invoiceId,
-    rowId: row.id,
+    rowId: invoice.ocrRowId,
     payload: {
       clientCuit: client.cuit,
       cbteTipo: decision.cbteTipo,
@@ -360,9 +400,10 @@ async function rejectInvoiceLocked(
   return { id: invoiceId, status: "REJECTED", discardReason: trimmed };
 }
 
-function assertReviewReady(invoiceId: string, row: typeof ocrRows.$inferSelect, issuerCondition: CondicionIVA, allowBlocked = false) {
+function assertReviewReady(invoiceId: string, row: ReviewSourceRow, issuerCondition: CondicionIVA, allowBlocked = false) {
  if (!["CONFIDENT","CORRECTED",...(allowBlocked ? ["BLOCKED"] : [])].includes(row.status)) throw new InvoiceStateError(invoiceId,row.status,"review","OCR is not ready");
  try { validateCorrections({...row.fields,cuit:row.cuit,recipientMode:row.recipientMode,taxRate:row.taxRate});
+  if (issuerCondition === "ri" && row.taxRate === null && row.source) throw new CorrectionValidationError("Seleccione una alícuota de IVA para la operación gravada.");
   if (issuerCondition === "ri" && row.taxRate === null) throw new CorrectionValidationError("Seleccione una al\u00edcuota de IVA para la operaci\u00f3n gravada. Este flujo solo admite productos con una al\u00edcuota; no admite servicios, exenciones ni tasas mixtas.");
   if (!["ri","monotributista","exento"].includes(issuerCondition)) throw new CorrectionValidationError("La condici\u00f3n del emisor no permite facturar."); }
  catch (error) {
@@ -372,14 +413,38 @@ function assertReviewReady(invoiceId: string, row: typeof ocrRows.$inferSelect, 
   throw stateError;
  }
 }
+export async function approveConfirmedExcelLocked(
+  db: Db,
+  gateway: ArcaGateway,
+  id: string,
+  clock: Clock,
+  environment: "homologacion" | "production",
+) {
+  const { invoice, row, client } = await loadInvoiceContext(db, id);
+  if (!invoice.excelRowId || !row.source || invoice.status !== "PENDING") {
+    throw new InvoiceStateError(id, invoice.status, "confirm Excel", "only new Excel invoices may be confirmed");
+  }
+  assertReviewReady(id, row, client.condicionIva);
+  const expected = createApprovalSnapshot(row, client, environment);
+  await db.update(invoices).set({ status: "REVIEWED" }).where(eq(invoices.id, id));
+  const approved = await approveInvoiceLocked(db, gateway, id, clock, expected, environment);
+  await writeAudit(db, {
+    actor: "accountant",
+    action: "excel.confirmed",
+    invoiceId: id,
+    payload: { sourceId: row.id, revision: row.source.revision, approvalSnapshot: expected },
+  });
+  return approved;
+}
 export function materializeInvoice(db: Db,rowId: string) { return withRowLock(db,rowId,tx=>materializeInvoiceLocked(tx,rowId)); }
 export function markInvoiceReviewed(db: Db,id: string) { return withInvoiceLock(db,id,tx=>markInvoiceReviewedLocked(tx,id)); }
 export async function approveInvoice(db: Db,gateway: ArcaGateway,id: string,clock: Clock = ()=>new Date(),expected?: ApprovalSnapshot,environment = resolveArcaEnvironment(process.env)) {
  try { return await withInvoiceLock(db,id,tx=>approveInvoiceLocked(tx,gateway,id,clock,expected,environment)); }
  catch (error) {
   if (error instanceof UnresolvedPayerConditionError) {
-   const [invoice] = await db.select({rowId:invoices.ocrRowId}).from(invoices).where(eq(invoices.id,id));
-   if (invoice) await withRowLock(db,invoice.rowId,async tx => {
+   const [invoice] = await db.select({rowId:invoices.ocrRowId,excelRowId:invoices.excelRowId}).from(invoices).where(eq(invoices.id,id));
+   const sourceId = invoice?.rowId ?? invoice?.excelRowId;
+   if (invoice && sourceId) await withRowLock(db,sourceId,async tx => {
     const [current] = await tx.select({id:invoices.id}).from(invoices).where(eq(invoices.id,id));
     if (current) await writeAudit(tx,{actor:"system",action:"invoice.flagged_review",invoiceId:id,rowId:invoice.rowId,payload:{reason:"unresolved registry IVA condition"}});
    });

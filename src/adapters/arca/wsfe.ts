@@ -1,3 +1,8 @@
+import { serviceDateIssues } from "@/domain/comprobantes";
+function validateServiceDates(...input: Parameters<typeof serviceDateIssues>) {
+  const issues = serviceDateIssues(...input);
+  if (issues.length) throw new Error(issues.join("; "));
+}
 import { parseDummyResponse, parseTiposCbteResponse } from "./wsfe-diagnostics";
 /**
  * WSFEv1 SOAP client — `FECAESolicitar` (emission), `FECompConsultar` (the
@@ -49,6 +54,8 @@ export interface IvaAlicuota {
 
 /** A single `FECAESolicitar` request (one comprobante). */
 export interface FecaesolicitarRequest {
+  serviceFrom?: string;
+  serviceTo?: string;
   ptoVta: number;
   cbteTipo: number;
   /** Comprobante number (CbteDesde = CbteHasta). */
@@ -103,6 +110,9 @@ export interface FecaesolicitarResult {
 
 /** Parsed `FECompConsultar` result. */
 export interface FecompConsultarResult {
+  serviceFrom?: string | null;
+  serviceTo?: string | null;
+  paymentDue?: string | null;
   condicionIvaReceptorId?: number | null;
   concepto?: number | null;
   impTotConcCentavos?: number | null;
@@ -179,6 +189,7 @@ function envelope(operationBody: string): string {
  * C carries no IVA array element at all (ARCA10071).
  */
 export function fecaReqToSolicitar(req: FECAEReq): FecaesolicitarRequest {
+  validateServiceDates(req.concepto ?? 1, req.fechaEmision, req.serviceFrom, req.serviceTo, req.paymentDue);
   const invoiceType = isCreditNoteCbteTipo(req.cbteTipo) ? invoiceTypeForCreditNote(req.cbteTipo) : req.cbteTipo;
   if (invoiceType === 6 && ![10.5,21,27].includes(req.taxRate ?? -1)) throw new Error("Factura B requires an explicit supported taxable rate");
   if (invoiceType === 11 && (req.importeIva !== 0 || req.importeNeto !== req.importeTotal)) throw new Error("Factura C cannot include IVA");
@@ -188,7 +199,9 @@ export function fecaReqToSolicitar(req: FECAEReq): FecaesolicitarRequest {
     ptoVta: req.ptoVta,
     cbteTipo: req.cbteTipo,
     cbteNro: req.cbteNro,
-    concepto: 1,
+    concepto: req.concepto ?? 1,
+    serviceFrom: req.serviceFrom,
+    serviceTo: req.serviceTo,
     docTipo: req.receptorDocTipo,
     docNro: req.receptorDocNro,
     condicionIvaReceptorId: req.condicionIvaReceptorId,
@@ -196,7 +209,7 @@ export function fecaReqToSolicitar(req: FECAEReq): FecaesolicitarRequest {
     impNetoCentavos: req.importeNeto,
     impIvaCentavos: req.importeIva,
     impTotalCentavos: req.importeTotal,
-    fchVtoPago: req.fechaVto,
+    fchVtoPago: req.paymentDue ?? req.fechaVto,
     monId: req.moneda,
     monCotiz: req.cotizacion,
     iva:
@@ -218,6 +231,7 @@ export function buildFecaesolicitarEnvelope(
   auth: WsfeAuth,
   req: FecaesolicitarRequest,
 ): string {
+  validateServiceDates(req.concepto, req.cbteFch, req.serviceFrom, req.serviceTo, req.concepto === 1 ? undefined : req.fchVtoPago);
   const ivaItems = req.iva
     .map(
       (a) =>
@@ -256,7 +270,7 @@ export function buildFecaesolicitarEnvelope(
     "<ar:ImpOpEx>0.00</ar:ImpOpEx>" +
     "<ar:ImpTrib>0.00</ar:ImpTrib>" +
     `<ar:ImpIVA>${formatCentavos(req.impIvaCentavos)}</ar:ImpIVA>` +
-    (req.concepto === 1 ? "" : `<ar:FchVtoPago>${formatDateYyyyMmDd(req.fchVtoPago)}</ar:FchVtoPago>`) +
+    (req.concepto === 1 ? "" : `<ar:FchServDesde>${formatDateYyyyMmDd(req.serviceFrom ?? "")}</ar:FchServDesde><ar:FchServHasta>${formatDateYyyyMmDd(req.serviceTo ?? "")}</ar:FchServHasta><ar:FchVtoPago>${formatDateYyyyMmDd(req.fchVtoPago)}</ar:FchVtoPago>`) +
     `<ar:MonId>${escapeXml(validateMonId(req.monId))}</ar:MonId>` +
     `<ar:MonCotiz>${req.monCotiz}</ar:MonCotiz>` +
     `<ar:CondicionIVAReceptorId>${req.condicionIvaReceptorId}</ar:CondicionIVAReceptorId>` +

@@ -33,6 +33,12 @@ The snapshot is compared to current inputs inside the same OCR-row lock used by 
 
 Approval holds the review transaction lock through the IVA lookup. This intentionally favors consistency over parallel editing latency. Unresolved-IVA audit entries are written after rollback so failed approval attempts remain visible.
 
+## Explicit issuance environment
+
+Invoice and batch issuance POSTs require `confirmedEnvironment` from the confirmation dialog (`homologacion` or `production`). A mismatch returns 409 without issuing or authorizing a retry in a different environment. The worker also checks the stored environment before processing, including on resume.
+
+For a self-hosted rollout, quiesce issuance and stop all old issuance workers before applying migration 0018 and starting the updated web and worker. The migration does not constrain old binaries. Existing requests without stored confirmation remain visible but cannot issue or retry; consult their status and use the existing reconciliation paths for any already reserved documents. Do not backfill consent or delete those requests to release ownership.
+
 ## Image and drafts
 
 `GET /api/rows/:rowId/image` requires the accountant session and resolves the private photo internally. It never accepts an object key or path. It validates stored keys, sniffs supported image bytes, and returns private/no-store, nosniff and same-origin resource policy headers. Missing, legacy or unavailable stored images have an honest unavailable state. The local storage adapter remains unsuitable for production/multi-instance deployment.

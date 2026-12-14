@@ -10,6 +10,10 @@ import type { Centavos } from "@/domain/money";
 
 /** WSFEv1 `FECAESolicitar` request — the minimal field set the gateway needs. */
 export interface FECAEReq {
+  concepto?: 1 | 2 | 3;
+  serviceFrom?: string;
+  serviceTo?: string;
+  paymentDue?: string;
   /** Emisor CUIT (the delegated client CUIT). */
   cuit: string;
   /** Punto de venta. */

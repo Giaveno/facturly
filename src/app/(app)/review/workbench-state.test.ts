@@ -11,7 +11,7 @@ describe("workbench affordances",()=>{
  });
  it.each([
   ["PENDING","CONFIDENT","pending"], ["REVIEWED","CORRECTED","reviewed"],
-  ["PENDING","PENDING","processing"], ["APPROVED","CONFIDENT","processing"],
+  ["PENDING","PENDING","processing"], ["APPROVED","CONFIDENT","ready"],
   ["EMITTING","CONFIDENT","processing"], ["PENDING","FAILED","problems"],
   ["EMIT_ERROR","CONFIDENT","problems"], ["EMIT_FAILED","CONFIDENT","problems"],
   ["REJECTED","CONFIDENT","rejected"], ["EMITTED","CONFIDENT","history"],

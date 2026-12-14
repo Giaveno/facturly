@@ -6,9 +6,9 @@ export function registerGatewayEnvironment(gateway: object, environment: ArcaEnv
   gatewayEnvironments.set(gateway, environment);
 }
 
-export function assertGatewayEnvironment(gateway: object, environment: ArcaEnvironment): void {
+export function assertGatewayEnvironment(gateway: object, environment: ArcaEnvironment, requireRegistered = false): void {
   const configured = gatewayEnvironments.get(gateway);
-  if (configured !== undefined && configured !== environment) throw new Error("El ambiente ARCA de la dependencia no coincide con ARCA_ENV.");
+  if ((requireRegistered || configured !== undefined) && configured !== environment) throw new Error("El ambiente ARCA de la dependencia no coincide con ARCA_ENV.");
 }
 
 export function resolveEmissionEnvironment(env: Record<string, string | undefined>, dependency?: "production" | "produccion" | "homologacion"): ArcaEnvironment {

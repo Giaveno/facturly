@@ -6,7 +6,6 @@ import styles from "./emission-form.module.css";
 
 import { useState, type FormEvent } from "react";
 
-type Environment = "homologacion" | "production";
 type Item = { descripcion: string; neto: string; alicuota: string };
 
 interface FiscalError { code?: string | number; message?: string }
@@ -30,7 +29,7 @@ function newKey() {
 
 interface Company { id: string; razonSocial: string; cuit: string }
 
-export default function EmissionForm({ environment, companies }: { environment: Environment; companies: Company[] }) {
+export default function EmissionForm({ environment, companies }: { environment: "homologacion"; companies: Company[] }) {
   const [idempotencyKey, setIdempotencyKey] = useState(newKey);
   const [item, setItem] = useState<Item>({ descripcion: "", neto: "", alicuota: "21" });
   const [form, setForm] = useState({ empresaId: "", cbteTipo: "1", ptoVta: "1", concepto: "1", docTipo: "99", docNro: "0", condicionIvaReceptor: "5", fecha: fiscalDate() });
@@ -72,7 +71,6 @@ export default function EmissionForm({ environment, companies }: { environment: 
   }
 
   return <form className={`surface form-stack emission-form ${styles.form}`} onSubmit={submit} aria-label="Formulario de emisión">
-    <p className={styles.keyNote}>Clave de idempotencia: <code>{idempotencyKey}</code>. Se reutiliza durante los reintentos de esta emisión.</p>
     <fieldset className={styles.section}><legend>Datos del comprobante</legend><div className={styles.fields}>
       <label className={styles.company}>Empresa emisora<AppSelect name="empresaId" required value={form.empresaId} onValueChange={value => update("empresaId", value)} placeholder="Seleccioná una empresa" options={companies.map(company => ({ value: company.id, label: `${company.razonSocial} · CUIT ${company.cuit}` }))} /></label>
       <label>CUIT emisor<input name="emisorCuit" inputMode="numeric" readOnly value={companies.find((company) => company.id === form.empresaId)?.cuit ?? ""} aria-readonly="true" /></label>
@@ -84,8 +82,9 @@ export default function EmissionForm({ environment, companies }: { environment: 
     <fieldset className={styles.section}><legend>Destinatario</legend><div className={styles.fields}><label>Tipo de documento<input name="docTipo" inputMode="numeric" required value={form.docTipo} onChange={(e) => update("docTipo", e.target.value)} /></label><label>Número<input name="docNro" required value={form.docNro} onChange={(e) => update("docNro", e.target.value)} /></label><label>Condición IVA<input name="condicionIvaReceptor" inputMode="numeric" required value={form.condicionIvaReceptor} onChange={(e) => update("condicionIvaReceptor", e.target.value)} /></label></div></fieldset>
     <fieldset className={styles.section}><legend>Ítems e IVA</legend><div className={styles.itemFields}><label className={styles.description}>Descripción<input required value={item.descripcion} onChange={(e) => setItem({ ...item, descripcion: e.target.value })} /></label><label>Neto (pesos)<input type="number" min="0" step="0.01" required value={item.neto} onChange={(e) => setItem({ ...item, neto: e.target.value })} /></label><label>Alícuota IVA<AppSelect value={item.alicuota} onValueChange={value => setItem({ ...item, alicuota: value })} options={[{ value: "0", label: "0%" }, { value: "10.5", label: "10,5%" }, { value: "21", label: "21%" }, { value: "27", label: "27%" }]} /></label></div></fieldset>
     <div className={styles.footer}>
-      <button type="submit" disabled={busy || !retryAllowed}>{busy ? "Emitiendo…" : "Emitir comprobante"}</button>
-      {feedback && <p className={styles.feedback} role={feedback.kind === "error" ? "alert" : "status"}>{feedback.text}</p>}
+      <button type="submit" aria-busy={busy} disabled={busy || !retryAllowed}>Emitir comprobante</button>
+      <p className={styles.feedback} role="status" data-kind={feedback?.kind}>{busy ? "Emitiendo…" : feedback?.text}</p>
     </div>
+    <details className={styles.keyNote}><summary>Referencia técnica</summary><p>Clave de idempotencia: <code>{idempotencyKey}</code>. Se reutiliza durante los reintentos de esta emisión.</p></details>
   </form>;
 }

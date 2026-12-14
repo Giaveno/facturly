@@ -10,12 +10,16 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 import ClientsPage from "./page";
 import ClientsForm from "./clients-form";
 
-describe("Clientes presentation", () => {
-  it("introduces Clientes directly without a redundant eyebrow", async () => {
+describe("Empresas presentation", () => {
+  it("introduces Empresas and links to the actual creation form without a redundant eyebrow", async () => {
     const html = renderToStaticMarkup(await ClientsPage());
-    expect(html).toContain("<h1>Clientes</h1>");
+    expect(html).toContain("<h1>Empresas</h1>");
+    expect(html).toContain("Tus clientes del estudio. Cada empresa es un emisor independiente.");
+    expect(html).toContain('href="#new-company"');
+    expect(html).toContain('id="new-company"');
+    expect(html).toContain("Agregar empresa");
     expect(html).not.toContain("Organización");
-    expect(html).toContain("1 empresas");
+    expect(html).toContain("1 de 1 empresas");
     expect(html).toContain("Sin delegación");
     expect(html).toContain("Administrar empresa");
     expect(html).toContain("La delegación local registra tu configuración, pero no otorga permisos en ARCA. La autorización debe gestionarse por separado en ARCA.");

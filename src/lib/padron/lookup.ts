@@ -1,9 +1,9 @@
 import { HOMOLOGACION_CALL_MS, HOMOLOGACION_QUERY_MS } from "@/adapters/arca/timeouts";
 import { createHash } from "node:crypto";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { ARCA_SERVICE_PADRON, PADRON_HOMOLOGACION_URL, WSAA_HOMOLOGACION_URL } from "@/adapters/arca/constants";
+import { ARCA_SERVICE_PADRON, PADRON_HOMOLOGACION_URL, PADRON_PRODUCTION_URL, WSAA_HOMOLOGACION_URL, WSAA_PRODUCTION_URL } from "@/adapters/arca/constants";
 import { createCredentialTaCache } from "@/adapters/arca/credential-ta-cache";
-import { buildPadronLookupEnvelope, padronFaultReason, parsePadronLookup } from "@/adapters/arca/padron-lookup";
+import { buildPadronLookupEnvelope, padronFaultReason } from "@/adapters/arca/padron-lookup";
 import { ArcaQueryError, safeQueryDiagnostic, type QueryDiagnostic, type QueryStage } from "@/adapters/arca/query-diagnostics";
 import type { TaCacheStore } from "@/adapters/arca/ta-cache";
 import { inspectCertificate, assertKeyMatchesCertificate } from "@/lib/credentials/pem";
@@ -11,7 +11,8 @@ import { decryptPrivateKey, deriveAesKey } from "@/lib/db/credentials";
 import { DrizzleCredentialsRepository, type CredentialsRepository } from "@/lib/db/credentials-repository";
 import { DrizzleTaCacheStore } from "@/lib/db/ta-cache-store";
 import type { Db } from "@/lib/db/types";
-import { normalizeLookupCuit, type PadronLookupReport } from "./contract";
+import { isLookupEnvironment, normalizeLookupCuit, type PadronLookupReport } from "./contract";
+import { parseFiscalProfile } from "./fiscal-profile";
 export { normalizeLookupCuit, type PadronLookupReport } from "./contract";
 
 export class PadronLookupError extends Error {
@@ -60,10 +61,12 @@ async function readBounded(response: Response, signal: AbortSignal, stage: Query
   } finally { signal.removeEventListener("abort", cancel); cancel(); }
 }
 
-/** Read-only fiscal lookup. The only permitted write is the existing scoped WSAA TA cache. */
 export function createPadronLookup({ repository, store, env, fetchFn = fetch, attempts = new Map() }: Options) {
   return async (inputCuit: string, fingerprint: string): Promise<PadronLookupReport> => {
-    if (env.ARCA_ENV !== "homologacion") throw new PadronLookupError("environment");
+    const environment = env.ARCA_ENV;
+    if (!isLookupEnvironment(environment)) throw new PadronLookupError("environment");
+    const wsaaUrl = environment === "production" ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL;
+    const padronUrl = environment === "production" ? PADRON_PRODUCTION_URL : PADRON_HOMOLOGACION_URL;
     const target = normalizeLookupCuit(inputCuit);
     if (!target) throw new PadronLookupError("invalid_cuit");
     let stage: QueryStage | undefined;
@@ -80,7 +83,7 @@ export function createPadronLookup({ repository, store, env, fetchFn = fetch, at
           assertKeyMatchesCertificate(stored.certPem, keyPem);
         } catch (error) { throw error instanceof PadronLookupError ? error : new PadronLookupError("credentials"); }
         const identity = hash(stored);
-        const key = hash([PADRON_HOMOLOGACION_URL, identity]);
+        const key = hash([padronUrl, identity]);
         for (const [k, attempt] of attempts) if (Date.now() - attempt.at >= COOLDOWN_MS || Date.now() >= attempt.validUntil) attempts.delete(k);
         let attempt = attempts.get(key);
         if (attempt && attempt.target !== target) throw new PadronLookupError("cooldown");
@@ -89,10 +92,10 @@ export function createPadronLookup({ repository, store, env, fetchFn = fetch, at
           attempt = { at: Date.now(), validUntil: Date.parse(cert.notAfter), target, promise: undefined! };
           const currentAttempt = attempt;
           const transport = { async post(url: string, body: string, headers: Record<string, string>) {
-            const callStage = url === WSAA_HOMOLOGACION_URL ? "wsaa" : "padron";
+            const callStage = url === wsaaUrl ? "wsaa" : "padron";
             return deadline(HOMOLOGACION_CALL_MS, async callSignal => {
               signal.throwIfAborted(); callSignal.throwIfAborted();
-              if (url !== WSAA_HOMOLOGACION_URL && url !== PADRON_HOMOLOGACION_URL) throw new PadronLookupError("upstream");
+              if (url !== wsaaUrl && url !== padronUrl) throw new PadronLookupError("upstream");
               let response: Response | undefined;
               try {
                 response = await fetchFn(url, { method: "POST", body, headers, redirect: "error", cache: "no-store", signal: callSignal });
@@ -113,7 +116,7 @@ export function createPadronLookup({ repository, store, env, fetchFn = fetch, at
           currentAttempt.promise = (async () => {
             try {
               stage = "wsaa";
-              const cache = createCredentialTaCache({ url: WSAA_HOMOLOGACION_URL, credentials: { certPem: stored.certPem, keyPem }, store, transport });
+              const cache = createCredentialTaCache({ url: wsaaUrl, credentials: { certPem: stored.certPem, keyPem }, store, transport });
               let ticket;
               try { ticket = await cache.get(ARCA_SERVICE_PADRON); }
               catch (error) { if (error instanceof ArcaQueryError || error instanceof PadronLookupError) throw error; throw new ArcaQueryError("wsaa", "internal"); }
@@ -122,11 +125,11 @@ export function createPadronLookup({ repository, store, env, fetchFn = fetch, at
               currentAttempt.validUntil = Math.min(currentAttempt.validUntil, expiresAt);
               if (!ticket.token.trim() || !ticket.sign.trim() || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new ArcaQueryError("wsaa", "malformed-response");
               stage = "padron";
-              const xml = await transport.post(PADRON_HOMOLOGACION_URL, buildPadronLookupEnvelope({ token: ticket.token, sign: ticket.sign, cuitRepresentada: cert.cuit! }, target), { "Content-Type": "text/xml; charset=utf-8", SOAPAction: "" });
+              const xml = await transport.post(padronUrl, buildPadronLookupEnvelope({ token: ticket.token, sign: ticket.sign, cuitRepresentada: cert.cuit! }, target), { "Content-Type": "text/xml; charset=utf-8", SOAPAction: "" });
               signal.throwIfAborted();
-              const data = parsePadronLookup(xml, target);
+              const data = parseFiscalProfile(xml, target);
               if (Date.now() >= currentAttempt.validUntil) throw new PadronLookupError("upstream");
-              return { ...data, cuit: target, environment: "homologacion" as const, fingerprint, checkedAt: new Date().toISOString(), authentication: "authenticated" as const, dataResponse: "received" as const };
+              return { ...data, cuit: target, environment, source: ARCA_SERVICE_PADRON, fingerprint, checkedAt: new Date().toISOString(), authentication: "authenticated" as const, dataResponse: "received" as const };
             } catch (error) {
               if (error instanceof PadronLookupError) throw error;
               if (error instanceof ArcaQueryError) throw new PadronLookupError(error.diagnostic.category === "timeout" ? "timeout" : "upstream", error.diagnostic);

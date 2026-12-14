@@ -1,0 +1,32 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { DashboardEvolution } from "./dashboard-evolution";
+import { buildDashboardEvolution } from "@/lib/dashboard/evolution";
+import { aggregateDashboard } from "@/lib/dashboard/aggregate";
+it("renders accessible signed currency charts and exact table values without a false source legend", () => {
+  const metrics = aggregateDashboard([], [], "2026-01-15");
+  metrics.months[10]!.totals = [{ currency: "PES", totalCentavos: 0 }];
+  metrics.months[10]!.coverage = "full";
+  metrics.months[11]!.totals = [{ currency: "PES", totalCentavos: -101 }, { currency: "DOL", totalCentavos: 202 }];
+  const model = buildDashboardEvolution({ status: "ready", asOf: "2026-01-15", clients: [{ status: "ready", client: { id: "a", cuit: "20123456786", razonSocial: "A", condicionIva: "ri" }, asOf: "2026-01-15", metrics, sources: null, warnings: [], imports: [], threshold: { status: "unavailable", reason: "OFFICIAL_THRESHOLDS_NOT_CONFIGURED" } }] });
+  const html = renderToStaticMarkup(React.createElement(DashboardEvolution, { model }));
+  expect(html).toContain("Evolución de facturación"); expect(html).toContain('<svg'); expect(html).toContain('role="img"');
+  expect(html).toContain("<table"); expect(html).toContain("<caption>");
+  expect(html).toContain("PES -1,01"); expect(html).toContain("DOL 2,02"); expect(html).toContain("PES 0,00");
+  expect(html).toContain("Sin evidencia monetaria"); expect(html).toContain("Cobertura desconocida");
+  expect(html).toContain('data-sign="negative"');
+  expect(html).toMatch(/height="0" rx="5" data-sign="zero"/);
+  const negative = html.match(/<rect x="576" y="([\d.]+)" width="34" height="([\d.]+)" rx="5" data-sign="negative"/);
+  expect(negative).not.toBeNull();
+  expect(Number(negative?.[1])).toBeLessThan(177);
+  expect(Number(negative?.[2])).toBeGreaterThan(0);
+  expect(Number(negative?.[1]) + Number(negative?.[2])).toBeCloseTo(177);
+  expect(html).toContain('y="202"');
+  expect(html).toContain("Ver datos y cobertura");
+  expect(html).not.toMatch(/Facturly<|Histórico<|NaN|Infinity/);
+});
+it("keeps unavailable metrics explicit", () => {
+  const html = renderToStaticMarkup(React.createElement(DashboardEvolution, { model: buildDashboardEvolution({ status: "unavailable" }) }));
+  expect(html).toContain("Evolución no disponible");
+});

@@ -1,0 +1,33 @@
+.page { max-width: 1440px; }
+.heading { display: flex; align-items: start; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+.heading h1 { margin: 8px 0; }
+.heading p { max-width: 720px; }
+.kicker { font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); }
+.environment { padding: 10px 12px; background: var(--blue-soft); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; line-height: 1.5; max-width: 240px; }
+.navigation { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 20px; }
+.navigation button[aria-current="page"] { background: var(--blue-soft); color: var(--foreground); }
+.batch { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 18px 20px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 20px; background: var(--surface); }
+.batch p { font-size: 13px; color: var(--muted); max-width: 660px; margin: 6px 0; line-height: 1.6; }
+.batch a, .pagination a, .provenance a, .empty a { color: var(--blue); font-size: 13px; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
+.list, .summary { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.list h2 { padding: 20px; margin: 0; font-size: 17px; }
+.list small, .summary small { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.list td { vertical-align: middle; overflow-wrap: anywhere; }
+.list .amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.summary { padding: 24px; }
+.summary h2 { margin: 10px 0; overflow-wrap: anywhere; font-size: 22px; }
+.total { font-size: 28px; margin: 0 0 22px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.summary dl { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 1.6fr); gap: 12px 18px; font-size: 13px; line-height: 1.5; }
+.summary dt { color: var(--muted); }
+.summary dd { margin: 0; overflow-wrap: anywhere; }
+.provenance { padding: 14px 0; border-top: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; line-height: 1.6; }
+.provenance summary { cursor: pointer; min-height: 44px; display: list-item; align-content: center; }
+.issue { border-top: 1px solid var(--border); padding-top: 16px; }
+.issue > p { font-size: 13px; color: var(--muted); line-height: 1.6; }
+.pagination { display: flex; gap: 16px; align-items: center; padding: 16px; font-size: 13px; }
+.pagination a { min-height: 44px; align-content: center; }
+.empty { padding: 20px; line-height: 1.7; font-size: 14px; }
+@media (max-width: 1000px) { .workspace { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { .heading, .batch { flex-direction: column; gap: 16px; } .heading h1 { font-size: 27px; } .summary { padding: 18px; } .environment { max-width: none; } .list th, .list td { padding: 10px 8px; } .list td button { padding: 10px 8px; font-size: 12px; } .summary dl { grid-template-columns: minmax(100px, 1fr) minmax(0, 1.5fr); gap: 12px; } }
+.list button[aria-pressed="true"] { background: var(--blue-soft); border-color: var(--blue); }

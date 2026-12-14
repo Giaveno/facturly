@@ -15,6 +15,7 @@ import type { ComprobantePdfInput, InvoicePdfInput } from "@/pdf/render";
 import type { ComprobanteItem } from "@/domain/comprobantes";
 import type { CbteTipo } from "@/domain/policy";
 import type { Db } from "@/lib/db/types";
+import { excelInvoiceOrigins, type SourceReader } from "@/lib/invoice-import/source";
 import { reviewIdempotencyKey } from "@/lib/emission/review-emission-service";
 
 /** One row of the Invoices page. */
@@ -31,12 +32,17 @@ export interface IssuedInvoiceRow {
   importeTotalCentavos: number | null;
 }
 
-export async function listComprobanteOrigins(db: Db) {
-  const tickets = await db.select({ invoiceId: invoices.id, rowId: invoices.ocrRowId, clientId: invoices.clientId, batchId: batches.id, batchName: batches.name }).from(invoices)
+export async function listInvoiceOrigins(db: SourceReader) {
+  const tickets = await db.select({ invoiceId: invoices.id, rowId: ocrRows.id, clientId: invoices.clientId, batchId: batches.id, batchName: batches.name }).from(invoices)
     .innerJoin(ocrRows, eq(invoices.ocrRowId, ocrRows.id))
     .innerJoin(photos, eq(ocrRows.photoId, photos.id))
     .innerJoin(batches, and(eq(photos.batchId, batches.id), eq(invoices.clientId, batches.clientId)));
-  const origins=new Map(tickets.map(ticket=>[reviewIdempotencyKey(ticket.invoiceId),ticket]));
+  tickets.push(...await excelInvoiceOrigins(db));
+  return tickets;
+}
+
+export async function listComprobanteOrigins(db: Db) {
+  const origins=new Map((await listInvoiceOrigins(db)).map(ticket=>[reviewIdempotencyKey(ticket.invoiceId),ticket]));
   const results=await db.select({id:comprobantes.id,empresaId:comprobantes.empresaId,idempotencyKey:comprobantes.idempotencyKey,estado:comprobantes.estado}).from(comprobantes);
   return results.flatMap(result=>{
     const ticket=origins.get(result.idempotencyKey);
@@ -68,7 +74,7 @@ export async function listIssuedInvoices(db: Db): Promise<IssuedInvoiceRow[]> {
   return db
     .select({
       invoiceId: invoices.id,
-      rowId: invoices.ocrRowId,
+      rowId: ocrRows.id,
       batchId: batches.id,
       batchName: batches.name,
       status: invoices.status,

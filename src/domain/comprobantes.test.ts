@@ -39,6 +39,17 @@ const rejects = (change: Partial<ComprobanteValidationInput>, message: RegExp) =
 };
 
 describe("pre-emission comprobante validation", () => {
+  it("requires real ordered service dates only for service concepts", () => {
+    for (const concepto of [2, 3]) {
+      expect(() => validateComprobante({ ...base, concepto })).toThrow(/servicio/i);
+      const dates = { serviceFrom: "2026-10-01", serviceTo: "2026-10-28", paymentDue: "2026-11-01" };
+      expect(validateComprobante({ ...base, concepto, ...dates })).toMatchObject(dates);
+      expect(() => validateComprobante({ ...base, concepto, ...dates, serviceFrom: "2026-02-30" })).toThrow(/servicio/i);
+      expect(() => validateComprobante({ ...base, concepto, ...dates, serviceTo: "2026-09-30" })).toThrow(/servicio/i);
+      expect(() => validateComprobante({ ...base, concepto, ...dates, paymentDue: "2026-10-27" })).toThrow(/pago/i);
+    }
+    expect(validateComprobante(base).concepto).toBe(1);
+  });
   it("accepts RI A/B and monotributo/exento C, and rejects cross-condition types", () => {
     for (const cbteTipo of [1, 6]) expect(validateComprobante({ ...base, cbteTipo }).cbteTipo).toBe(cbteTipo);
     for (const emisorCondicionIva of ["monotributista", "exento"] as const) {

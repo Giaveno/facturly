@@ -3,11 +3,14 @@
 import React, { useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Building2, ChevronRight, FileCheck2, FilePlus2, FileText, Menu, Search, Settings2, Upload, X } from "lucide-react";
+import { Building2, ChartNoAxesCombined, ChevronRight, FileCheck2, FilePlus2, FileText, Menu, Search, Settings2, Upload, X } from "lucide-react";
 import LogoutButton from "./logout-button";
+import { useCompanyContext } from "./company-context";
 
 const links = [
+  { href: "/dashboard", label: "Dashboard", icon: ChartNoAxesCombined },
   { href: "/", label: "Cargar comprobantes", icon: Upload },
+  { href: "/invoice-import", label: "Importar Excel", icon: FilePlus2 },
   { href: "/batches", label: "Lotes", icon: FileText },
   { href: "/review", label: "Revisión", icon: FileCheck2 },
   { href: "/invoices", label: "Facturas", icon: FileText },
@@ -18,10 +21,11 @@ const links = [
 
 export default function AppNavigation({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
+  const company = useCompanyContext();
   return <>
     <nav className="nav-group" aria-label="Trabajo">
       <p className="nav-label">Trabajo</p>
-      {links.map(({ href, label, icon: Icon }) => <Link className="nav-item" href={href} key={href} aria-current={pathname === href ? "page" : undefined} onClick={onNavigate}>
+      {links.map(({ href, label, icon: Icon }) => <Link className="nav-item" href={company?.href(href) ?? href} key={href} aria-current={pathname === href || (href !== "/" && pathname.startsWith(`${href}/`)) ? "page" : undefined} onClick={onNavigate}>
         <Icon size={17} strokeWidth={1.7} aria-hidden="true" /><span>{label}</span>
       </Link>)}
     </nav>
@@ -51,6 +55,7 @@ export function MobileNavigation() {
 
 export function CurrentPageContext() {
   const pathname = usePathname();
-  const title = pathname === "/credentials" ? "Credenciales ARCA" : links.find(link => link.href === pathname)?.label ?? "Gestión de comprobantes";
-  return <div className="breadcrumb"><span>Facturly</span><ChevronRight size={13} aria-hidden="true" /><strong>{title}</strong></div>;
+  const clientDetail = pathname.startsWith("/clients/");
+  const title = clientDetail ? "Historial del cliente" : pathname === "/credentials" ? "Credenciales ARCA" : links.find(link => link.href === pathname)?.label ?? "Gestión de comprobantes";
+  return <div className="breadcrumb"><span>Facturly</span><ChevronRight size={13} aria-hidden="true" />{clientDetail ? <><Link href="/clients">Clientes</Link><ChevronRight size={13} aria-hidden="true" /></> : null}<strong>{title}</strong></div>;
 }

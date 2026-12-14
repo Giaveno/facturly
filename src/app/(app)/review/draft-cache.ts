@@ -1,4 +1,4 @@
-export interface ReviewDraft {name:string;cuit:string;date:string;amount:string;recipientMode?:"consumer_final"|"identified";taxRate?:string}
+export interface ReviewDraft {name:string;cuit:string;date:string;amount:string;recipientMode?:"consumer_final"|"identified";taxRate?:string;description?:string;quantity?:string;unitPrice?:string;concept?:string;serviceFrom?:string;serviceTo?:string;paymentDue?:string}
 interface DraftCache {drafts:Record<string,ReviewDraft>;editing:Record<string,boolean>}
 // Transient tab memory only. Never put receipt/CUIT data into browser storage or history.
 let retained:DraftCache={drafts:{},editing:{}};

@@ -1,0 +1,16 @@
+import React from "react";
+import type { ClientDashboard } from "@/lib/dashboard/service";
+import { ClientMonthlyHistory, ClientProvenance } from "../../dashboard/presentation";
+import dashboardStyles from "../../dashboard/dashboard.module.css";
+import styles from "./history-coverage.module.css";
+
+export default function HistoryCoverage({ dashboard }: { dashboard: ClientDashboard }) {
+  return <section id="company-history" className={styles.history} aria-labelledby="company-history-title">
+    <header><h2 id="company-history-title">Histórico y cobertura</h2><p>Importes mensuales observados · últimos 12 meses al corte {dashboard.asOf}.{dashboard.metrics ? ` ${dashboard.metrics.rolling12.from} a ${dashboard.metrics.rolling12.to}.` : ""}</p><p>Los períodos sin información no representan facturación cero. La cobertura parcial o desconocida no equivale a un período completo sin actividad. Los importes observados no certifican historia completa.</p><a href="#history-import">Importar histórico XLSX de ARCA</a></header>
+    <ClientMonthlyHistory dashboard={dashboard} />
+    <div><ClientProvenance dashboard={dashboard} /><p>Las fuentes cuentan claves fiscales distintas hasta el corte, no necesariamente de los últimos 12 meses. Una misma identidad puede estar en ambas fuentes; los conteos no son aditivos.</p></div>
+    <section aria-labelledby="coverage-receipts-title"><h3 id="coverage-receipts-title">Períodos declarados e importaciones confirmadas</h3><p>Todos los recibos cargados, del más reciente al más antiguo, sin restringirlos a la ventana monetaria de 12 meses. La cobertura depende de la declaración de todos los tipos de comprobante y puntos de venta del período.</p><p>Los conteos son metadatos al confirmar: no se suman entre recibos ni representan importes. Los períodos pueden superponerse; la evidencia monetaria se concilia por identidad fiscal.</p><p>Un archivo sin documentos no certifica inactividad global: puede existir evidencia local. Para informar un intervalo sin documentos, usá el XLSX vacío validado mediante la previsualización y confirmación de la importación existente.</p>
+      {dashboard.imports.length ? <div className={dashboardStyles.tableWrap} role="region" aria-label="Recibos de importación y cobertura" tabIndex={0}><table className={dashboardStyles.table}><caption>Recibos y períodos declarados (intervalos inclusivos)</caption><thead><tr><th scope="col">Recibo</th><th scope="col">Desde</th><th scope="col">Hasta</th><th scope="col">Cobertura declarada</th><th scope="col">CUIT emisor</th><th scope="col">Confirmado</th><th scope="col">Documentos al confirmar</th><th scope="col">Nuevos al confirmar</th><th scope="col">Coincidentes al confirmar</th></tr></thead><tbody>{dashboard.imports.map(receipt => <tr key={receipt.id}><th scope="row">{receipt.id}</th><td>{receipt.from}</td><td>{receipt.to}</td><td>{receipt.coverageDeclared ? "Todos los tipos y puntos de venta declarados" : "Sin cobertura declarada"}</td><td>{receipt.issuerCuit}</td><td>{receipt.createdAt}</td><td>{receipt.documentCount}</td><td>{receipt.newCount}</td><td>{receipt.matchedCount}</td></tr>)}</tbody></table></div> : <p>Sin importaciones confirmadas.</p>}
+    </section>
+  </section>;
+}

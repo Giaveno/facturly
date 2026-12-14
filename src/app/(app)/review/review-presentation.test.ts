@@ -21,7 +21,7 @@ describe("review presentation server markup (not browser layout verification)", 
     expect(html.match(/<h1>/g)).toHaveLength(1);
     expect(html).toContain("<h1>Revisión de comprobantes</h1>");
     expect(html).not.toContain("01 / Flujo de trabajo");
-    expect(html).toMatch(/<a[^>]*href="\/"[^>]*><svg[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg>Nueva carga<\/a>/);
+    expect(html).toMatch(/<a[^>]*href="\/"[^>]*><svg[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg>Cargar comprobantes<\/a>/);
     expect(html).not.toContain("+ Nueva carga");
   });
 
@@ -34,7 +34,7 @@ describe("review presentation server markup (not browser layout verification)", 
     expect(html).toContain('aria-label="Cola de revisión"');
   });
 
-  it("preserves the batch and date filter form, search label and six state choices", () => {
+  it("preserves the batch and date filter form, search label and seven state choices", () => {
     const pagination: ReviewPageResult = {
       rows: [], counts: emptyReviewCounts(), total: 0, page: 1, pageCount: 1,
       query: parseReviewQuery({ from: "2026-01-01", to: "2026-01-31" }),
@@ -47,7 +47,7 @@ describe("review presentation server markup (not browser layout verification)", 
     expect(html).toMatch(/<input[^>]*type="date"[^>]*name="to"[^>]*value="2026-01-31"/);
     expect(html).toContain(">Aplicar filtros y búsqueda</button>");
     expect(html).toContain('<span class="sr-only">Buscar comprobante</span>');
-    for (const label of ["Por revisar", "Revisados", "Procesando", "Con problemas", "Rechazados", "Historial"]) {
+    for (const label of ["Por revisar", "Revisados", "Pendientes de facturar", "Procesando", "Con problemas", "Rechazados", "Historial"]) {
       expect(html).toContain(`aria-label="${label}"`);
     }
     expect(html).toContain('aria-label="Paginación de revisión"');

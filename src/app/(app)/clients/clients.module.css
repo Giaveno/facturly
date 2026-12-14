@@ -34,7 +34,7 @@
 .page :global(.status-pill) { font-size: 12px; line-height: 1.5; padding: 5px 10px; white-space: normal; overflow-wrap: anywhere; }
 .page :global(.client-card) h3 { font-size: 19px; line-height: 1.4; letter-spacing: -.4px; margin: 20px 0 6px; overflow-wrap: anywhere; }
 .page :global(.client-cuit) { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.page :global(.client-fiscal-data) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; margin: 24px 0; }
+.page :global(.client-fiscal-data) { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; margin: 24px 0; }
 .page :global(.client-fiscal-data) > div { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .page :global(.client-fiscal-data) dt { font-size: 12px; line-height: 1.5; }
 .page :global(.client-fiscal-data) dd { font-size: 14px; line-height: 1.5; text-align: left; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -47,8 +47,24 @@
 .page :global(.points-of-sale-action) p, .page :global(.points-of-sale-action) li, .page :global(.client-actions) [role=status] { font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
 .page :global(.points-of-sale-action) ul { padding-left: 20px; }
 .page :global(.points-of-sale-action) li + li { margin-top: 10px; }
-.page :global(.client-delegation-note) { margin: 24px 0 0; padding: 16px 20px; border-left: 3px solid #bbc9ed; background: #f3f6fd; color: #43505f; max-width: 85ch; }
+.page :global(.client-delegation-note) { margin: 24px 0 0; padding: 16px 20px; border-left: 3px solid var(--blue); background: var(--blue-soft); color: var(--muted); max-width: 85ch; }
 .page :global(.empty-state) { padding: 32px 24px; font-size: 14px; line-height: 1.7; border-radius: 10px; }
+.addCompany { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 44px; padding: 10px 16px; border-radius: 6px; background: var(--blue); color: white; font-size: 14px; font-weight: 600; text-decoration: none; }
+.page a:focus-visible, .creationPanel:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.page .listTitle { font-size: 15px; color: var(--muted); margin-bottom: 16px; }
+.searchToolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+.searchField { display: grid; gap: 8px; width: 380px; max-width: 100%; min-width: 0; font-size: 13px; color: var(--muted); }
+.searchInput { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.searchInput svg { flex-shrink: 0; }
+.page .searchInput input { min-width: 0; width: 100%; min-height: 44px; padding: 10px 0; border: 0; background: transparent; color: var(--foreground); font: inherit; }
+.resultCount { margin: 0; padding: 12px 0; font-size: 13px; color: var(--muted); }
+.page .initials { width: 44px; height: 44px; background: var(--blue-soft); font-size: 15px; font-weight: 600; }
+.cardFooter { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 12px 0; border-top: 1px solid var(--border); }
+.cardFooter a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%; color: var(--blue); font-size: 13px; overflow-wrap: anywhere; }
+.cardFooter svg { flex-shrink: 0; }
+.creationPanel { margin-top: 32px; padding: 24px; scroll-margin-top: 24px; min-width: 0; }
+.creationPanel h2 { font-size: 18px; margin: 0; }
+.creationPanel :global(.new-client-content) { padding: 24px 0 0; }
 @media (max-width: 1100px) {
   .page :global(.client-grid) { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,0 +1,6 @@
+.history { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; scroll-margin-top: 24px; }
+.history > header h2 { margin: 0; font-size: 21px; }
+.history p { line-height: 1.6; overflow-wrap: anywhere; }
+.history > header a { display: inline-flex; align-items: center; min-height: 44px; }
+.history :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.history th, .history td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

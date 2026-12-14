@@ -4,7 +4,7 @@ import { inspectCertificate } from "@/lib/credentials/pem";
 import { encryptPrivateKey, deriveAesKey } from "@/lib/db/credentials";
 import type { StoredCredentials } from "@/lib/db/credentials-repository";
 import type { TaCacheEntry } from "@/adapters/arca/ta-cache";
-import { ARCA_SERVICE_PADRON, PADRON_HOMOLOGACION_URL, WSAA_HOMOLOGACION_URL } from "@/adapters/arca/constants";
+import { ARCA_SERVICE_PADRON, PADRON_HOMOLOGACION_URL, PADRON_PRODUCTION_URL, WSAA_HOMOLOGACION_URL, WSAA_PRODUCTION_URL } from "@/adapters/arca/constants";
 import { createPadronLookup, normalizeLookupCuit } from "./lookup";
 
 const AES = "01".repeat(32);
@@ -19,18 +19,70 @@ function setup(env: Record<string, string | undefined> = { ARCA_ENV: "homologaci
   let stored: StoredCredentials | null = { certPem: pair.certPem, encryptedKey: encryptPrivateKey(pair.keyPem, deriveAesKey(AES)) };
   const fingerprint = inspectCertificate(pair.certPem).fingerprint;
   const repository = { get: vi.fn(async () => stored) };
-  const entries = new Map<string, TaCacheEntry>([[`${WSAA_HOMOLOGACION_URL}:${fingerprint}:${ARCA_SERVICE_PADRON}`, { token: "SECRET_TOKEN", sign: "SECRET_SIGN", expiresAt: Date.now() + 3600000, issuedAt: Date.now() }]]);
+  const entries = new Map<string, TaCacheEntry>([[`${env.ARCA_ENV === "production" ? WSAA_PRODUCTION_URL : WSAA_HOMOLOGACION_URL}:${fingerprint}:${ARCA_SERVICE_PADRON}`, { token: "SECRET_TOKEN", sign: "SECRET_SIGN", expiresAt: Date.now() + 3600000, issuedAt: Date.now() }]]);
   const store = { get: vi.fn(async (key: string) => entries.get(key) ?? null), put: vi.fn(async (key: string, value: TaCacheEntry) => { entries.set(key, value); }) };
   const fetchFn = vi.fn<typeof fetch>(async () => new Response(xml));
   const lookup = createPadronLookup({ repository, store, env, fetchFn });
   return { lookup, repository, entries, store, fetchFn, fingerprint, replace: (value: typeof stored) => { stored = value; } };
 }
-describe("homologation-only CUIT lookup", () => {
+describe("environment-scoped CUIT lookup", () => {
+  it("queries production with the production-scoped TA and reports real fiscal profile metadata", async () => {
+    const s = setup({ ARCA_ENV: "production", AES_KEY: AES });
+    s.fetchFn.mockResolvedValue(new Response(xml.replace("<datosRegimenGeneral>", "<datosMonotributo><categoriaMonotributo><idCategoria>11</idCategoria><descripcionCategoria>B LOCACIONES DE SERVICIO</descripcionCategoria><periodo>202408</periodo></categoriaMonotributo><actividadMonotributista><idActividad>620100</idActividad><periodo>201904</periodo></actividadMonotributista></datosMonotributo><datosRegimenGeneral>")));
+    const result = await s.lookup(target, s.fingerprint);
+    expect(result).toMatchObject({ environment: "production", source: "ws_sr_constancia_inscripcion", cuit: target, condition: "ri", fiscalProfile: { monotributoCategory: { category: "B", id: 11, description: "B LOCACIONES DE SERVICIO", period: "202408" }, activities: [{ id: 620100, period: "201904" }] } });
+    expect(Number.isFinite(Date.parse(result.checkedAt))).toBe(true);
+    expect(s.fetchFn.mock.calls.map(([url]) => url)).toEqual([PADRON_PRODUCTION_URL]);
+    expect(s.store.get).toHaveBeenCalledWith(`${WSAA_PRODUCTION_URL}:${s.fingerprint}:${ARCA_SERVICE_PADRON}`);
+    expect(s.store.put).not.toHaveBeenCalled();
+  });
+  it("acquires a cold production TA through the shared credential cache without reusing homologation tickets", async () => {
+    const s = setup({ ARCA_ENV: "production", AES_KEY: AES });
+    const ticketEntry = [...s.entries.values()][0]!; s.entries.clear();
+    s.entries.set(`${WSAA_HOMOLOGACION_URL}:${s.fingerprint}:${ARCA_SERVICE_PADRON}`, ticketEntry);
+    s.fetchFn.mockImplementation(async url => {
+      if (url === PADRON_PRODUCTION_URL) return new Response(xml);
+      const ticket = `<loginTicketResponse><header><expirationTime>${new Date(Date.now() + 3600000).toISOString()}</expirationTime></header><credentials><token>PROD_SECRET</token><sign>PROD_SIGN</sign></credentials></loginTicketResponse>`;
+      return new Response(`<Envelope><Body><loginCmsResponse><loginCmsReturn><![CDATA[${ticket}]]></loginCmsReturn></loginCmsResponse></Body></Envelope>`);
+    });
+    await s.lookup(target, s.fingerprint);
+    expect(s.fetchFn.mock.calls.map(([url]) => url)).toEqual([WSAA_PRODUCTION_URL, PADRON_PRODUCTION_URL]);
+    expect(s.store.put).toHaveBeenCalledTimes(1);
+    expect(s.store.put.mock.calls[0]![0]).toBe(`${WSAA_PRODUCTION_URL}:${s.fingerprint}:${ARCA_SERVICE_PADRON}`);
+  });
+  it("keeps production fingerprint, rotation, cooldown, deadlines and safe failures enforced", async () => {
+    const env = { ARCA_ENV: "production", AES_KEY: AES };
+    const rejected = setup(env);
+    await expect(rejected.lookup(target, "a".repeat(64))).rejects.toMatchObject({ code: "changed" });
+    expect(rejected.fetchFn).not.toHaveBeenCalled(); expect(rejected.store.get).not.toHaveBeenCalled();
+    const s = setup(env); await s.lookup(target, s.fingerprint); await s.lookup(target, s.fingerprint);
+    expect(s.fetchFn).toHaveBeenCalledTimes(1);
+    await expect(s.lookup("20123456786", s.fingerprint)).rejects.toMatchObject({ code: "cooldown" });
+    const rotated = setup(env);
+    rotated.fetchFn.mockImplementation(async () => { rotated.replace(null); return new Response(xml); });
+    await expect(rotated.lookup(target, rotated.fingerprint)).rejects.toMatchObject({ code: "changed" });
+    const failed = setup(env);
+    failed.fetchFn.mockResolvedValue(new Response("<Envelope><Body><Fault><faultstring>SECRET</faultstring></Fault></Body></Envelope>", { status: 500 }));
+    await expect(failed.lookup(target, failed.fingerprint)).rejects.toMatchObject({ code: "upstream", diagnostic: { stage: "padron", category: "soap-fault", httpStatus: 500 } });
+    vi.useFakeTimers(); const hung = setup(env);
+    hung.fetchFn.mockImplementation(() => new Promise(() => {}));
+    const pending = expect(hung.lookup(target, hung.fingerprint)).rejects.toMatchObject({ code: "timeout", diagnostic: { stage: "padron", category: "timeout" } });
+    await vi.advanceTimersByTimeAsync(25100); await pending;
+  });
+  it("never reuses homologation lookup results after environment changes", async () => {
+    const env = { ARCA_ENV: "homologacion", AES_KEY: AES }; const s = setup(env);
+    await s.lookup(target, s.fingerprint);
+    env.ARCA_ENV = "production";
+    s.entries.set(`${WSAA_PRODUCTION_URL}:${s.fingerprint}:${ARCA_SERVICE_PADRON}`, [...s.entries.values()][0]!);
+    const result = await s.lookup(target, s.fingerprint);
+    expect(result.environment).toBe("production");
+    expect(s.fetchFn.mock.calls.map(([url]) => url)).toEqual([PADRON_HOMOLOGACION_URL, PADRON_PRODUCTION_URL]);
+  });
   it("normalizes only spaces/hyphens and validates checksum", () => {
     expect(normalizeLookupCuit("30 - 71014576 - 4")).toBe(target);
     for (const value of ["abc30710145764", "30710145765", "30.71014576.4", "", "9".repeat(200)]) expect(normalizeLookupCuit(value)).toBeNull();
   });
-  it.each([undefined, "production", "invalid", ""])('rejects environment %s before credentials/store/network', async env => {
+  it.each([undefined, "invalid", ""])('rejects environment %s before credentials/store/network', async env => {
     const s = setup({ ARCA_ENV: env }); await expect(s.lookup(target, s.fingerprint)).rejects.toMatchObject({ code: "environment" });
     expect(s.repository.get).not.toHaveBeenCalled(); expect(s.store.get).not.toHaveBeenCalled(); expect(s.fetchFn).not.toHaveBeenCalled();
   });

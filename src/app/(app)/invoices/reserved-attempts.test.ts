@@ -4,6 +4,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReservedAttempts } from "./reserved-attempts";
 describe("reserved attempt UI fiscal isolation", () => {
+    it("preserves consultation eligibility and accessible idle state with scoped neutral styling", () => {
+        const row = { invoiceId: "synthetic", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 1, importeTotalCentavos: 100, canConsult: true };
+        const markup = (enabled: boolean, canConsult: boolean) => renderToStaticMarkup(createElement(ReservedAttempts, { enabled, rows: [{ ...row, canConsult }] }));
+        const eligible = markup(true, true);
+        expect(eligible).toMatch(/class="[^"]*action/);
+        expect(eligible).toContain('aria-busy="false"');
+        expect(eligible).not.toContain('disabled=""');
+        expect(markup(false, true)).toContain('disabled=""');
+        expect(markup(true, false)).toContain('disabled=""');
+        expect(eligible).toContain("Consultar no emite, reintenta ni cambia estados");
+    });
     it("labels a closed historical no-record result with its consultation date", () => {
         const html = renderToStaticMarkup(createElement(ReservedAttempts, { enabled: true, rows: [{
             invoiceId: "old", status: "EMIT_FAILED", cuit: "20436027525", ptoVta: 1, cbteTipo: 11, cbteNro: 1,

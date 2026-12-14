@@ -14,7 +14,9 @@ describe("client cards", () => {
     const html = renderToStaticMarkup(await ClientsPage());
     expect(html).toContain('class="surface client-card"');
     expect(html).toContain("Empresa real");
-    expect(html).toContain("30710145764");
+    expect(html).toContain("30-71014576-4");
+    expect(html).toContain('href="/clients/company-1"');
+    expect(html).toContain('href="/clients/company-1#history-import"');
     expect(html).toContain("0003");
     expect(html).toContain("Responsable inscripto");
     for (const action of ["Desactivar delegación", "Editar", "Consultar puntos de venta en homologación", "Crear cliente"]) expect(html).toContain(action);

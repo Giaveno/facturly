@@ -1,0 +1,8 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import ImportForm from "../src/app/(app)/invoice-import/import-form";
+
+const root = document.getElementById("root");
+if (!root) throw new Error("No se encontró la vista de prueba");
+root.className = "app-main";
+createRoot(root).render(<><style>{`:root { --muted:#526079; --border:#d9dee8; --surface:#fff; --foreground:#172033; --background:#f5f7fb; --blue:#174bd6; --blue-soft:#edf3ff; --danger:#b42318; } * { box-sizing:border-box; } body { margin:0; font:14px Arial,sans-serif; background:var(--background); color:var(--foreground); } .app-main table { width:100%; min-width:680px; border-collapse:collapse; background:var(--surface); } .app-main th, .app-main td { text-align:left; padding:15px 16px; border-bottom:1px solid #e7e8e4; vertical-align:top; } .app-main th { font-size:10px; background:#f8f8f4; } .app-main td button { min-height:34px; padding:7px 10px; border:1px solid var(--border); background:white; color:var(--foreground); font-size:11px; } .app-main td input { max-width:145px; min-height:34px; padding:6px; } .page-content { padding:24px; max-width:1500px; margin:auto; } .page-heading { display:flex; justify-content:space-between; margin-bottom:24px; } h1 { margin:0 0 12px; } @media(max-width:720px) { .page-content { padding:16px; } h1 { font-size:26px; } }`}</style><ImportForm clients={[{ id: "synthetic-client", razonSocial: "Empresa sintética", cuit: "20123456786" }, { id: "synthetic-other", razonSocial: "Otra empresa sintética", cuit: "20123456786" }]} initialClientId="synthetic-client" /></>);

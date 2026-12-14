@@ -4,8 +4,10 @@
  * rather than in the upload pipeline.
  */
 
-import { eq } from "drizzle-orm";
-import { auditLog, batches, clients, invoices, ocrRows, photos, type CuitSource } from "@/lib/db/schema";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { excelInvoiceRows, invoiceImportReceipts } from "@/lib/db/schema";
+import { excelReviewRow, type ExcelSource } from "@/lib/invoice-import/source";
+import { auditLog, batches, clients, emissionRequestItems, invoices, ocrRows, photos, type CuitSource } from "@/lib/db/schema";
 import { isValidCuit } from "@/domain/cuit";
 import type { RecipientMode } from "@/domain/receipt";
 import type { CondicionIVA } from "@/domain/policy";
@@ -17,6 +19,8 @@ import { projectInvoiceStatus } from "./queue";
 
 export interface ReviewRow {
   rowId: string;
+  source?: ExcelSource;
+  createdAt?: Date;
   batchId?: string;
   batchName?: string;
   status: string;
@@ -54,6 +58,8 @@ export interface ReviewRow {
 export interface ReviewInvoiceRow extends ReviewRow {
   invoiceId: string;
   invoiceStatus: string;
+  emissionRequestId?: string | null;
+  emissionResult?: import("@/lib/emission/emission-service").EmissionBatchResult | null;
   /** True when the payer CUIT is missing/invalid — needs manual resolution. */
   flagged: boolean;
 }
@@ -64,10 +70,12 @@ export interface ReviewInvoiceRow extends ReviewRow {
  * The flag is a presentation hint; emission enforcement lives in
  * `@/domain/emission`.
  */
-export async function listReviewRows(db: Db, batchId?: string): Promise<ReviewRow[]> {
+export async function listReviewRows(db: Db, batchId?: string, rowIds?: string[]): Promise<ReviewRow[]> {
+  if (rowIds && !rowIds.length) return [];
   const rows = await db
     .select({
       rowId: ocrRows.id,
+      createdAt: ocrRows.createdAt,
       batchId: batches.id,
       batchName: batches.name,
       status: ocrRows.status,
@@ -89,11 +97,18 @@ export async function listReviewRows(db: Db, batchId?: string): Promise<ReviewRo
     .innerJoin(photos, eq(ocrRows.photoId, photos.id))
     .innerJoin(batches, eq(photos.batchId, batches.id))
     .innerJoin(clients, eq(batches.clientId, clients.id))
-    .where(batchId ? eq(batches.id, batchId) : undefined)
+    .where(and(batchId ? eq(batches.id, batchId) : undefined, rowIds ? inArray(ocrRows.id, rowIds) : undefined))
     .orderBy(ocrRows.createdAt);
 
   const corrections = await db.select({rowId:auditLog.rowId,payload:auditLog.payload}).from(auditLog).where(eq(auditLog.action,"row.corrected"));
-  return rows.map((r) => ({
+  const excel = await db.select({ source: excelInvoiceRows, fileName: invoiceImportReceipts.fileName, batchId: batches.id, batchName: batches.name, client: clients }).from(excelInvoiceRows)
+    .innerJoin(invoiceImportReceipts, eq(excelInvoiceRows.receiptId, invoiceImportReceipts.id)).innerJoin(batches, eq(excelInvoiceRows.batchId, batches.id)).innerJoin(clients, eq(excelInvoiceRows.clientId, clients.id))
+    .where(and(isNull(excelInvoiceRows.deletedAt), batchId ? eq(batches.id, batchId) : undefined, rowIds ? inArray(excelInvoiceRows.id, rowIds) : undefined)).orderBy(excelInvoiceRows.createdAt, excelInvoiceRows.id);
+  const imported: ReviewRow[] = excel.map(record => {
+    const source = excelReviewRow(record.source, record.fileName);
+    return { rowId: source.id, source: source.source, createdAt: source.createdAt, batchId: record.batchId, batchName: record.batchName, status: source.status, cuit: source.cuit, cuitSource: null, recipientMode: source.recipientMode, recipientModeSource: "excel", taxRate: source.taxRate, issuerCondition: record.client.condicionIva, fields: source.fields, confidence: {}, manualFields: record.source.revision > 1 ? ["name", "date", "amount"] : [], issuerCuit: record.client.cuit, ptoVta: record.client.ptoVta, clientId: record.client.id, razonSocial: record.client.razonSocial, blocked: false, failed: false, error: null };
+  });
+  return [...rows.map((r) => ({
     manualFields: [...new Set(corrections.filter(a=>a.rowId===r.rowId).flatMap(a=>{
       const fields = (a.payload as {changedFields?: unknown} | null)?.changedFields;
       return Array.isArray(fields) ? fields.filter((key): key is string=>typeof key === "string") : [];
@@ -101,19 +116,19 @@ export async function listReviewRows(db: Db, batchId?: string): Promise<ReviewRo
     ...r,
     blocked: r.status === "BLOCKED",
     failed: r.status === "FAILED",
-  }));
+  })), ...imported].sort((left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0) || left.rowId.localeCompare(right.rowId));
 }
 
 /** Materializes missing invoices without confirming review or rewinding fiscal state. */
-export async function listReviewInvoices(db: Db, batchId?: string, materialize = true): Promise<ReviewInvoiceRow[]> {
-  const rows = await listReviewRows(db, batchId);
+export async function listReviewInvoices(db: Db, batchId?: string, materialize = true, rowIds?: string[]): Promise<ReviewInvoiceRow[]> {
+  const rows = await listReviewRows(db, batchId, rowIds);
   const out: ReviewInvoiceRow[] = [];
   for (const r of rows) {
     let invoice: { id: string; status: string };
     try {
-      if (materialize) invoice = await materializeInvoice(db, r.rowId);
+      if (materialize && !r.source) invoice = await materializeInvoice(db, r.rowId);
       else {
-        const [existing] = await db.select({ id: invoices.id, status: invoices.status }).from(invoices).where(eq(invoices.ocrRowId, r.rowId));
+        const [existing] = await db.select({ id: invoices.id, status: invoices.status }).from(invoices).where(r.source ? eq(invoices.excelRowId, r.rowId) : eq(invoices.ocrRowId, r.rowId));
         invoice = existing ?? { id: "", status: "PENDING" };
       }
     }
@@ -129,5 +144,9 @@ export async function listReviewInvoices(db: Db, batchId?: string, materialize =
     });
   }
   const results=new Map((await listComprobanteOrigins(db)).map(result=>[result.invoiceId,result.estado]));
-  return out.map(row => ({ ...row, invoiceStatus: projectInvoiceStatus(row.invoiceStatus, results.get(row.invoiceId)) }));
+  const requests = new Map((await db.select().from(emissionRequestItems)).map(item => [item.invoiceId, item]));
+  return out.map(row => {
+    const request = requests.get(row.invoiceId);
+    return { ...row, emissionRequestId: request?.requestId ?? null, emissionResult: request?.result ?? null, invoiceStatus: projectInvoiceStatus(row.invoiceStatus, results.get(row.invoiceId), request?.state, request?.result?.outcome) };
+  });
 }

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createTestDb } from "@/test-support/test-db";
-import { clients, batches, photos, ocrRows, comprobantes } from "@/lib/db/schema";
+import { clients, batches, photos, ocrRows, comprobantes, emissionRequests } from "@/lib/db/schema";
 import { materializeInvoice, markInvoiceReviewed, approveInvoice } from "@/lib/review/workflow";
 import { TaCache, type TaCacheEntry } from "@/adapters/arca/ta-cache";
 import { ArcaGatewayProd } from "@/adapters/arca/arca-gateway.prod";
@@ -18,10 +18,38 @@ vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: vi.fn() }));
 import { getDb } from "@/lib/db/client";
 import { buildArcaGateway } from "@/lib/emission/gateway";
 import { emitBatchJob } from "./emit";
+import { createEmissionRequest } from "@/lib/emission/request-emission";
+import { eq } from "drizzle-orm";
 
 const soap = (body: string) => `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>${body}</soap:Body></soap:Envelope>`;
 describe("offline complete review approval with expired WSAA ticket", () => {
   afterAll(() => vi.unstubAllEnvs());
+  it("records only the matching terminal failure callback without building a fiscal gateway", async () => {
+    const handle = await createTestDb();
+    const requestId = crypto.randomUUID();
+    const attempt = crypto.randomUUID();
+    const stale = crypto.randomUUID();
+    const onFailure = emitBatchJob.opts.onFailure;
+    if (!onFailure) throw new Error("Missing terminal attempt callback");
+    const invoke = (seen: string) => onFailure({
+      event: { data: { event: { name: "emit/batch.requested", data: { requestId, attempt: seen, idempotencyKey: `${requestId}:${seen}` } } } },
+      step: { run: async (_key: string, operation: () => Promise<void>) => operation() },
+    } as unknown as Parameters<typeof onFailure>[0]);
+    try {
+      vi.mocked(getDb).mockReturnValue(handle.db as unknown as ReturnType<typeof getDb>);
+      vi.mocked(buildArcaGateway).mockClear();
+      await handle.db.insert(emissionRequests).values({ id: requestId, scope: "batch:synthetic", invoiceIds: [], confirmedEnvironment: "homologacion", attempt });
+      const read = () => handle.db.select().from(emissionRequests).where(eq(emissionRequests.id, requestId));
+      await invoke(stale);
+      expect((await read())[0]!.failedAt).toBeNull();
+      await invoke(attempt);
+      const closedAt = (await read())[0]!.failedAt;
+      expect(closedAt).toBeInstanceOf(Date);
+      await invoke(attempt);
+      expect((await read())[0]!.failedAt).toEqual(closedAt);
+      expect(buildArcaGateway).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
   it("renews once through cache and completes the real job/service/SOAP path within its budget", async () => {
     const handle = await createTestDb();
     const now = new Date();
@@ -61,8 +89,9 @@ describe("offline complete review approval with expired WSAA ticket", () => {
       await approveInvoice(handle.db, gateway, invoice.id, () => now, undefined, "homologacion");
       vi.mocked(getDb).mockReturnValue(handle.db as unknown as ReturnType<typeof getDb>);
       vi.mocked(buildArcaGateway).mockReturnValue(gateway);
+      const request = await createEmissionRequest(handle.db, crypto.randomUUID(), { invoiceId: invoice.id }, "homologacion");
       const steps: string[] = [];
-      const result = await (emitBatchJob as unknown as { fn: (context: unknown) => Promise<unknown> }).fn({ event: { id: "offline-renewal-job", data: { invoiceIds: [invoice.id] } }, step: { run: async (id: string, run: () => unknown) => { steps.push(id); return run(); } } });
+      const result = await (emitBatchJob as unknown as { fn: (context: unknown) => Promise<unknown> }).fn({ event: { id: "offline-renewal-job", data: { requestId: request.id, attempt: request.attempt, idempotencyKey: `${request.id}:${request.attempt}` } }, step: { run: async (id: string, run: () => unknown) => { steps.push(id); return run(); } } });
       const elapsedMs = performance.now() - started;
       expect(result).toMatchObject({ emitted: 1, failed: 0 });
       expect(steps).toEqual([`emit-invoice-${invoice.id}`]);
@@ -80,6 +109,32 @@ describe("offline complete review approval with expired WSAA ticket", () => {
       log.mockRestore();
       process.stdout.write(JSON.stringify({ event: "offline_review_approval_verified", elapsedMs: Math.round(elapsedMs), modeledRemoteMs, routeBudgetMs: 600_000, logins, heads, issues, realNetworkCalls: 0 }) + "\n");
     } finally { log.mockRestore(); forbiddenNetwork.mockRestore(); await handle.close(); }
+  });
+  it.each([{}, { invoiceIds: [] }, { invoiceIds: ["11111111-1111-4111-8111-111111111111"] }, { requestId: "11111111-1111-4111-8111-111111111111" }])("rejects missing or legacy unverified selection %j before loading a database or gateway", async data => {
+    vi.mocked(getDb).mockClear(); vi.mocked(buildArcaGateway).mockClear();
+    await expect((emitBatchJob as unknown as { fn: (context: unknown) => Promise<unknown> }).fn({ event: { data }, step: { run: async (_id: string, run: () => unknown) => run() } })).rejects.toThrow("Se requiere una solicitud explícita de emisión persistida.");
+    expect(getDb).not.toHaveBeenCalled(); expect(buildArcaGateway).not.toHaveBeenCalled();
+  });
+  it("fails terminally before fiscal IO when disabled, so the failure handler can close the attempt", async () => {
+    vi.stubEnv("EMISSIONS_ENABLED", "false"); vi.mocked(getDb).mockClear(); vi.mocked(buildArcaGateway).mockClear();
+    const requestId = crypto.randomUUID(); const attempt = crypto.randomUUID();
+    await expect((emitBatchJob as unknown as { fn: (context: unknown) => Promise<unknown> }).fn({ event: { data: { requestId, attempt, idempotencyKey: `${requestId}:${attempt}` } }, step: { run: async (_id: string, run: () => unknown) => run() } })).rejects.toMatchObject({ name: "NonRetriableError", message: expect.stringContaining("deshabilitada") });
+    expect(getDb).not.toHaveBeenCalled(); expect(buildArcaGateway).not.toHaveBeenCalled();
+  });
+  it.each([null, "production"] as const)("rejects stored environment %s before building the gateway or running a checkpoint", async confirmedEnvironment => {
+    const handle = await createTestDb();
+    try {
+      vi.stubEnv("EMISSIONS_ENABLED", "true"); vi.stubEnv("ARCA_ENV", "homologacion");
+      const requestId = crypto.randomUUID(); const attempt = crypto.randomUUID(); const invoiceId = crypto.randomUUID();
+      await handle.db.insert(emissionRequests).values({ id: requestId, scope: `invoice:${invoiceId}`, invoiceIds: [invoiceId], attempt, confirmedEnvironment });
+      vi.mocked(getDb).mockReturnValue(handle.db as unknown as ReturnType<typeof getDb>);
+      vi.mocked(buildArcaGateway).mockClear();
+      const run = vi.fn();
+      const job = emitBatchJob as unknown as { fn: (context: unknown) => Promise<unknown> };
+      await expect(job.fn({ event: { data: { requestId, attempt, idempotencyKey: `${requestId}:${attempt}` } }, step: { run } })).rejects.toThrow(confirmedEnvironment ? "El entorno fiscal confirmado no coincide" : "no registra un entorno fiscal confirmado");
+      expect(buildArcaGateway).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+      expect(await handle.db.select().from(comprobantes)).toEqual([]);
+    } finally { await handle.close(); }
   });
   it("renders persisted phase/cause in Spanish in both screens without raw JSON", () => {
     const errores = JSON.stringify({ phase: "wsaa", cause: "Certificado de prueba inválido" });

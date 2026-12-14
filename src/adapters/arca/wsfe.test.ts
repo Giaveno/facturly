@@ -315,6 +315,14 @@ describe("wsfe — FECompConsultar + FECompUltimoAutorizado", () => {
     expect(r.resultado).toBe("A");
   });
 
+  it("only treats empty service dates as absent for goods consultations", () => {
+    const xml = (concept: number, dates: string) => `<Envelope><Body><FECompConsultarResponse><FECompConsultarResult><ResultGet><Concepto>${concept}</Concepto><Resultado>A</Resultado><CodAutorizacion>70212345678901</CodAutorizacion><EmisionTipo>CAE</EmisionTipo><FchVto>20261002</FchVto>${dates}</ResultGet></FECompConsultarResult></FECompConsultarResponse></Body></Envelope>`;
+    const empty = "<FchServDesde/><FchServHasta></FchServHasta><FchVtoPago/>";
+    expect(parseFecompConsultarResponse(xml(1, empty))).toMatchObject({ serviceFrom: null, serviceTo: null, paymentDue: null });
+    expect(() => parseFecompConsultarResponse(xml(2, empty))).toThrow();
+    expect(() => parseFecompConsultarResponse(xml(1, "<FchServDesde>20260231</FchServDesde>"))).toThrow();
+  });
+
   it("builds and parses FECompUltimoAutorizado (next number)", () => {
     const reqXml = buildFecompUltimoAutorizadoEnvelope(AUTH, {
       ptoVta: 1,
@@ -385,11 +393,22 @@ it("matches the official homologacion WSDL FEDetRequest sequence and goods date 
   const wsdl = readFileSync(new URL("./fixtures/wsfe-homologacion.wsdl", import.meta.url), "utf8");
   const base = /<s:complexType name="FEDetRequest">([\s\S]*?)<\/s:complexType>/.exec(wsdl)![1]!;
   const names = [...base.matchAll(/<s:element[^>]* name="([^"]+)"/g)].map(m => m[1]!);
+  const assertOfficialSequence = (xml: string) => {
+    const detail = /<ar:FECAEDetRequest>(.*?)<\/ar:FECAEDetRequest>/.exec(xml)?.[1];
+    if (!detail) throw new Error("Missing synthetic invoice detail");
+    const emitted = [...detail.matchAll(/<ar:(\w+)>/g)].map(match => match[1]).filter((name): name is string => typeof name === "string" && names.includes(name));
+    expect(emitted).toEqual(names.filter(name => emitted.includes(name)));
+    return emitted;
+  };
   const xml = buildFecaesolicitarEnvelope(AUTH, REQ);
-  const detail = /<ar:FECAEDetRequest>(.*?)<\/ar:FECAEDetRequest>/.exec(xml)![1]!;
-  const emitted = [...detail.matchAll(/<ar:(\w+)>/g)].map(m => m[1]!).filter(n => names.includes(n));
-  expect(emitted).toEqual(names.filter(n => emitted.includes(n)));
-  expect(xml).not.toContain("FchVtoPago");
-  const service = buildFecaesolicitarEnvelope(AUTH, { ...REQ, concepto: 2 });
-  expect(service).toContain("<ar:FchVtoPago>20261022</ar:FchVtoPago>");
+  assertOfficialSequence(xml);
+  expect(xml).not.toMatch(/FchServDesde|FchServHasta|FchVtoPago/);
+  for (const concepto of [2, 3]) {
+    expect(() => buildFecaesolicitarEnvelope(AUTH, { ...REQ, concepto })).toThrow("El período de servicio debe contener fechas reales y ordenadas");
+    const service = buildFecaesolicitarEnvelope(AUTH, { ...REQ, concepto, serviceFrom: "2026-09-01", serviceTo: "2026-09-22" });
+    expect(assertOfficialSequence(service).filter(name => name.startsWith("Fch"))).toEqual(["FchServDesde", "FchServHasta", "FchVtoPago"]);
+    expect(service).toContain("<ar:FchServDesde>20260901</ar:FchServDesde>");
+    expect(service).toContain("<ar:FchServHasta>20260922</ar:FchServHasta>");
+    expect(service).toContain("<ar:FchVtoPago>20261022</ar:FchVtoPago>");
+  }
 });
