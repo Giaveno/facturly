@@ -3,7 +3,7 @@ import { validateInvoiceOverrides } from "./overrides";
 import { validateInvoiceSelection } from "./selection";
 import { EDITABLE_FIELDS, type InvoiceEditableDraft } from "./contract";
 import { isValidCuit } from "@/domain/cuit";
-import { parseToCentavos } from "@/domain/money";
+import { parseInvoiceAmount, parseInvoiceQuantity } from "./amounts";
 import { ANONYMOUS_IDENTIFICATION_THRESHOLD_CENTS, SUPPORTED_TAX_RATES } from "@/domain/receipt";
 import { readSafeWorkbook, SafeWorkbookError } from "@/lib/xlsx/safe-workbook";
 import { INVOICE_HEADERS, INVOICE_SHEET_NAME, INVOICE_TEMPLATE_VERSION, MAX_INVOICE_ROWS, type InvoiceImportErrorCode, type InvoiceImportIssue, type InvoiceParseInput, type InvoiceParseResult, type NormalizedInvoiceRow } from "./contract";
@@ -13,12 +13,6 @@ function issue(row: number | null, column: number | null, code: InvoiceImportErr
 }
 function text(value: unknown): string { return typeof value === "string" ? value : ""; }
 function blank(value: unknown): boolean { return value === undefined || value === ""; }
-function amount(value: unknown): number | null {
-  if (typeof value !== "string" && typeof value !== "number") return null;
-  if (typeof value === "number" && (!Number.isFinite(value) || value >= 10000000000000)) return null;
-  try { const cents = parseToCentavos(String(value)); return cents > 0 ? cents : null; }
-  catch { return null; }
-}
 function validIso(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1900-01-01") return false;
   const date = new Date(`${value}T00:00:00.000Z`);
@@ -31,15 +25,6 @@ function invoiceDate(cell: XLSX.CellObject | undefined, date1904: boolean): stri
   if (!date) return "";
   const iso = `${String(date.y).padStart(4, "0")}-${String(date.m).padStart(2, "0")}-${String(date.d).padStart(2, "0")}`;
   return validIso(iso) ? iso : "";
-}
-function quantity(value: unknown): { normalized: string; thousandths: bigint } | null {
-  const raw = blank(value) ? "1" : typeof value === "number" || typeof value === "string" ? String(value) : "";
-  if (!/^\d{1,15}(?:\.\d{1,3})?$/.test(raw)) return null;
-  const [whole = "", fraction = ""] = raw.split(".");
-  const thousandths = BigInt(whole) * BigInt(1000) + BigInt(fraction.padEnd(3, "0"));
-  if (thousandths <= BigInt(0)) return null;
-  const trimmed = fraction.replace(/0+$/, "");
-  return { normalized: `${BigInt(whole)}${trimmed ? `.${trimmed}` : ""}`, thousandths };
 }
 
 export function parseInvoiceWorkbook(input: InvoiceParseInput): InvoiceParseResult {
@@ -116,11 +101,11 @@ export function parseInvoiceWorkbook(input: InvoiceParseInput): InvoiceParseResu
     } else if (concept === 1) {
       for (const column of [11, 12, 13]) if (!blank(values[column])) invalid(column, "Deje las fechas de servicio vacías para Productos.");
     }
-    const parsedQuantity = quantity(values[7]);
+    const parsedQuantity = parseInvoiceQuantity(values[7]);
     if (!parsedQuantity) invalid(7, "La cantidad debe ser positiva, con hasta 15 dígitos enteros y 3 decimales; vacía equivale a 1.");
-    const unitPriceCentavos = amount(values[8]);
+    const unitPriceCentavos = parseInvoiceAmount(values[8]);
     if (unitPriceCentavos === null) invalid(8, "Ingrese un precio unitario positivo, con hasta dos decimales y sin separadores de miles.");
-    const totalCentavos = amount(values[9]);
+    const totalCentavos = parseInvoiceAmount(values[9]);
     if (totalCentavos === null) invalid(9, "Ingrese un total positivo, con hasta dos decimales y sin separadores de miles.");
     if (parsedQuantity && unitPriceCentavos !== null && totalCentavos !== null && parsedQuantity.thousandths * BigInt(unitPriceCentavos) !== BigInt(totalCentavos) * BigInt(1000)) invalid(9, "El total debe coincidir exactamente con cantidad por precio unitario, sin fracciones de centavo ni redondeos.", "TOTAL_MISMATCH");
     if (recipientMode === "consumer_final" && totalCentavos !== null && totalCentavos >= ANONYMOUS_IDENTIFICATION_THRESHOLD_CENTS) invalid(2, "Desde $10.000.000 se requiere identificar al receptor mediante CUIT.");

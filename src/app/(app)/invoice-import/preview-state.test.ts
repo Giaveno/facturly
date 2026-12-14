@@ -32,5 +32,21 @@ it("derives the exact next snapshot for automatic revalidation without mutating 
 });
 it("retains other corrections and sends explicit blank quantity and decimal pesos", () => {
   const prior: InvoiceOverrides = { version: 1, rows: [{ row: 3, fields: { unitPrice: "12.34", description: "Corrected" } }] };
-  expect(updateOverrides(prior, draft, "quantity", "")).toEqual({ version: 1, rows: [{ row: 3, fields: { unitPrice: "12.34", description: "Corrected", quantity: "" } }] });
+  expect(updateOverrides(prior, draft, "quantity", "")).toEqual({ version: 1, rows: [{ row: 3, fields: { unitPrice: "12.34", description: "Corrected", quantity: "", total: "12.34" } }] });
+});
+
+it("updates the total after each quantity or unit price edit", () => {
+  const original = { ...draft, quantity: "1", unitPrice: "100.00", total: "100.00" };
+  const quantity = updateOverrides({ version: 1, rows: [] }, original, "quantity", "2");
+  expect(editableDrafts([original], quantity)[0]?.total).toBe("200.00");
+  const price = updateOverrides(quantity, original, "unitPrice", "1000");
+  expect(editableDrafts([original], price)[0]).toMatchObject({ quantity: "2", unitPrice: "1000", total: "2000.00" });
+});
+
+it("calculates exact decimal totals and leaves invalid or fractional-cent edits for validation", () => {
+  const original = { ...draft, quantity: "1", unitPrice: "0.80", total: "0.80" };
+  const empty: InvoiceOverrides = { version: 1, rows: [] };
+  expect(editableDrafts([original], updateOverrides(empty, original, "quantity", "1.25"))[0]?.total).toBe("1.00");
+  expect(updateOverrides(empty, original, "quantity", "0.001").rows[0]?.fields).toEqual({ quantity: "0.001" });
+  expect(updateOverrides(empty, original, "quantity", "invalid").rows[0]?.fields).toEqual({ quantity: "invalid" });
 });

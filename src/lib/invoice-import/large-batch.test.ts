@@ -8,6 +8,7 @@ import { createEmissionRequest, executeEmissionRequest, getEmissionRequest, mark
 import { recoverSeriesClaim } from "@/lib/emission/comprobante-emission-service";
 import { seriesKey } from "@/lib/emission/series-claim";
 import { createTestDb } from "@/test-support/test-db";
+import { updateOverrides } from "@/app/(app)/invoice-import/preview-state";
 import { confirmInvoiceImport, previewInvoiceImport, type InvoiceImportInput } from "./service";
 import { generateInvoiceTemplate } from "./template";
 
@@ -31,11 +32,19 @@ it("resumes a partially completed 500-invoice Excel batch without issuing duplic
       clientId: client!.id, bytes: generateInvoiceTemplate(rows), fileName: "synthetic-large-batch.xlsx", environment: "homologacion",
     };
     const started = performance.now();
-    const preview = await previewInvoiceImport(db, input);
+    const initial = await previewInvoiceImport(db, input);
+    const first = initial.originalDrafts?.[0];
+    if (!first) throw new Error("Expected an editable first row");
+    const quantity = updateOverrides(initial.overrides, first, "quantity", "2");
+    const overrides = updateOverrides(quantity, first, "unitPrice", "1000");
+    const corrected = { ...input, overrides };
+    const preview = await previewInvoiceImport(db, corrected);
     const previewed = performance.now();
     expect(preview.errors).toEqual([]);
     expect(preview.rows).toHaveLength(size);
-    const imported = await confirmInvoiceImport(db, { ...input, binding: preview.binding }, { gateway: () => gateway, clock: now });
+    expect(preview.rows[0]).toMatchObject({ quantity: "2", unitPriceCentavos: 100_000, totalCentavos: 200_000 });
+    expect(preview.rows.reduce((sum, row) => sum + row.totalCentavos, 0)).toBe(5_190_000);
+    const imported = await confirmInvoiceImport(db, { ...corrected, binding: preview.binding }, { gateway: () => gateway, clock: now });
     const approved = performance.now();
     expect(imported.approvedCount).toBe(size);
     expect(issue).not.toHaveBeenCalled();
@@ -67,6 +76,7 @@ it("resumes a partially completed 500-invoice Excel batch without issuing duplic
     expect(outcomes.every(outcome => outcome.outcome === "emitted")).toBe(true);
     await executeEmissionRequest(deps, request.id, retry.attempt);
     expect(issue).toHaveBeenCalledTimes(size);
+    expect(issue.mock.calls.filter(([request]) => request.importeTotal === 200_000)).toHaveLength(1);
     const fiscalRows = await db.select({ number: comprobantes.cbteNro, state: comprobantes.estado }).from(comprobantes);
     expect(fiscalRows).toHaveLength(size);
     expect(fiscalRows.every(row => row.state === "aprobado")).toBe(true);
