@@ -1,44 +1,37 @@
-import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
-import {
-  batches, comprobantes, excelInvoiceRows, invoices, issuedInvoices, ocrRows, photos,
-} from "@/lib/db/schema";
+import { eq } from "drizzle-orm";
+import { fiscalDate } from "@/domain/fiscal-date";
+import { batches, clients, invoices } from "@/lib/db/schema";
 import type { Db } from "@/lib/db/types";
-import { reviewIdempotencyKey } from "@/lib/emission/review-emission-service";
 import { loadApprovedComprobantePdfInput, loadIssuedInvoicePdfInput } from "@/lib/invoices/read-model";
 import { buildComprobantePdfModel, buildInvoicePdfModel, renderInvoicePdf } from "@/pdf/render";
+import { batchPdfCandidates } from "./candidates";
 import { createStoredZip, type ZipEntry } from "./zip";
 
 const pdfConcurrency = 8;
 
-function batchPdfCandidates(db: Db, batchId: string, clientId: string) {
-  const comprobanteOrigin = sql`replace(${reviewIdempotencyKey("{id}")}, '{id}', ${invoices.id}::text)`;
-  return db.select({
-    invoiceId: invoices.id,
-    legacyId: issuedInvoices.id,
-    comprobanteId: comprobantes.id,
-  }).from(invoices)
-    .leftJoin(ocrRows, eq(invoices.ocrRowId, ocrRows.id))
-    .leftJoin(photos, eq(ocrRows.photoId, photos.id))
-    .leftJoin(excelInvoiceRows, eq(invoices.excelRowId, excelInvoiceRows.id))
-    .leftJoin(issuedInvoices, and(
-      eq(issuedInvoices.invoiceId, invoices.id),
-      isNotNull(issuedInvoices.cae),
-    ))
-    .leftJoin(comprobantes, and(
-      eq(comprobantes.empresaId, invoices.clientId),
-      eq(comprobantes.idempotencyKey, comprobanteOrigin),
-      eq(comprobantes.estado, "aprobado"),
-      isNotNull(comprobantes.cae),
-    ))
-    .where(and(
-      eq(invoices.clientId, clientId),
-      or(
-        eq(photos.batchId, batchId),
-        and(eq(excelInvoiceRows.batchId, batchId), eq(excelInvoiceRows.clientId, clientId), isNull(excelInvoiceRows.deletedAt)),
-      ),
-      or(isNotNull(issuedInvoices.id), isNotNull(comprobantes.id)),
-    ))
-    .orderBy(invoices.id);
+function filenamePart(value: string, fallback: string) {
+  const cleaned = value.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-");
+  // Keep both name components together under the common 255-byte file name limit.
+  let result = "";
+  let bytes = 0;
+  for (const character of cleaned) {
+    const size = Buffer.byteLength(character);
+    if (bytes + size > 112) break;
+    bytes += size;
+    result += character;
+  }
+  return result.replace(/^-+|-+$/g, "") || fallback;
+}
+
+function archiveDisposition(company: string, name: string, createdAt: Date) {
+  const companyPart = filenamePart(company, "empresa");
+  const batchPart = filenamePart(name, "lote");
+  const date = fiscalDate(createdAt);
+  const ascii = (part: string, fallback: string) =>
+    part.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^A-Za-z0-9-]+/g, "-").slice(0, 112).replace(/^-+|-+$/g, "") || fallback;
+  const fallback = [ascii(companyPart, "empresa"), ascii(batchPart, "lote"), date].join("-") + ".zip";
+  const filename = [companyPart, batchPart, date].join("-") + ".zip";
+  return 'attachment; filename="' + fallback + '"; filename*=UTF-8\'\'' + encodeURIComponent(filename);
 }
 
 type PdfCandidate =
@@ -65,11 +58,11 @@ async function renderCandidate(db: Db, clientId: string, candidate: PdfCandidate
 
 /** Builds a ZIP from persisted PDF inputs. A missing batch yields null. */
 export async function buildBatchPdfZip(db: Db, batchId: string) {
-  const [batch] = await db.select({ clientId: batches.clientId })
-    .from(batches).where(eq(batches.id, batchId));
+  const [batch] = await db.select({ clientId: batches.clientId, name: batches.name, company: clients.razonSocial, createdAt: batches.createdAt })
+    .from(batches).innerJoin(clients, eq(batches.clientId, clients.id)).where(eq(batches.id, batchId));
   if (!batch) return null;
 
-  const records = await batchPdfCandidates(db, batchId, batch.clientId);
+  const records = await batchPdfCandidates(db, batchId).orderBy(invoices.id);
   const candidates: PdfCandidate[] = [];
   for (const record of records) {
     if (record.legacyId) candidates.push({ kind: "legacy", id: record.invoiceId });
@@ -91,5 +84,8 @@ export async function buildBatchPdfZip(db: Db, batchId: string) {
       entries.push({ name: pdf.stem + suffix + ".pdf", bytes: pdf.bytes });
     }
   }
-  return createStoredZip(entries);
+  return {
+    bytes: createStoredZip(entries),
+    contentDisposition: archiveDisposition(batch.company, batch.name, batch.createdAt),
+  };
 }

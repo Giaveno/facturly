@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { crc32 } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { listBatchIdsWithPdfs } from "@/lib/batch-pdf/candidates";
 import { requireAccountantSession, UnauthorizedError } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/client";
 import {
@@ -66,7 +67,7 @@ async function readZip(response: Response) {
 }
 
 async function createBatch(clientId = owner.id) {
-  const [batch] = await database.db.insert(batches).values({ clientId }).returning();
+  const [batch] = await database.db.insert(batches).values({ clientId, name: 'Lóte / "Abril"', createdAt: new Date("2026-04-01T01:30:00Z") }).returning();
   assert(batch);
   return batch;
 }
@@ -101,7 +102,7 @@ function comprobante(invoiceId: string, cbteNro: number, changes: Partial<typeof
 beforeAll(async () => {
   database = await createTestDb();
   const [primary, secondary] = await database.db.insert(clients).values([
-    { cuit: "20123456789", razonSocial: "Issuer", ptoVta: 3, condicionIva: "ri" },
+    { cuit: "20123456789", razonSocial: "Emisora / Ágil", ptoVta: 3, condicionIva: "ri" },
     { cuit: "20987654321", razonSocial: "Other issuer", ptoVta: 3, condicionIva: "ri" },
   ]).returning();
   assert(primary && secondary);
@@ -143,9 +144,30 @@ describe("GET /api/batches/[id]/pdf-zip", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/zip");
     expect(response.headers.get("cache-control")).toBe("private, no-store");
-    expect(response.headers.get("content-disposition")).toBe('attachment; filename="batch-' + batch.id + '.zip"');
+    expect(response.headers.get("content-disposition")).toBe(
+      'attachment; filename="Emisora-Agil-Lote-Abril-2026-03-31.zip"; filename*=UTF-8\'\'Emisora-%C3%81gil-L%C3%B3te-Abril-2026-03-31.zip',
+    );
+    expect(await listBatchIdsWithPdfs(database.db)).not.toContain(batch.id);
     expect((await readZip(response)).size).toBe(0);
     expect(renderInvoicePdf).not.toHaveBeenCalled();
+  });
+
+  it("limits long Unicode archive names in UTF-8 bytes while retaining company, batch and date", async () => {
+    const [company] = await database.db.insert(clients).values({
+      cuit: "20234567892", razonSocial: "Empresa " + "界".repeat(70), ptoVta: 3, condicionIva: "ri",
+    }).returning();
+    assert(company);
+    const [batch] = await database.db.insert(batches).values({
+      clientId: company.id, name: "Cierre " + "務".repeat(70), createdAt: new Date("2026-04-01T01:30:00Z"),
+    }).returning();
+    assert(batch);
+    const response = await requestBatch(batch.id);
+    expect(response.status).toBe(200);
+    const encoded = response.headers.get("content-disposition")?.split("filename*=UTF-8''")[1];
+    assert(encoded);
+    const name = decodeURIComponent(encoded);
+    expect(Buffer.byteLength(name, "utf8")).toBeLessThanOrEqual(255);
+    expect(name).toMatch(/^Empresa-界+-Cierre-務+-2026-03-31\.zip$/);
   });
 
   it("includes only authorized PDFs from the batch's company and keeps every fiscal filename unique", async () => {
@@ -195,6 +217,7 @@ describe("GET /api/batches/[id]/pdf-zip", () => {
     const response = await requestBatch(batch.id);
     expect(response.status).toBe(200);
     const files = await readZip(response);
+    expect(await listBatchIdsWithPdfs(database.db)).toEqual(expect.arrayContaining([batch.id, otherBatch.id]));
     expect([...files.keys()].sort()).toEqual([
       "comprobante-001-00003-00000001.pdf",
       "comprobante-006-00003-00000001-2.pdf",
@@ -205,6 +228,19 @@ describe("GET /api/batches/[id]/pdf-zip", () => {
     for (const pdf of files.values()) {
       expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
     }
+  });
+
+  it("does not advertise a ZIP for a legacy attempt with incomplete persisted PDF data", async () => {
+    const batch = await createBatch();
+    const [row] = await seedPhotoInvoices(batch.id, 1);
+    assert(row);
+    await database.db.insert(issuedInvoices).values({
+      invoiceId: row.id, cuit: owner.cuit, cbteTipo: 6, ptoVta: 3, cbteNro: 20, cae,
+      importeTotalCentavos: 10000,
+    });
+
+    expect(await listBatchIdsWithPdfs(database.db)).not.toContain(batch.id);
+    expect((await readZip(await requestBatch(batch.id))).size).toBe(0);
   });
 
   it("returns a JSON error if an issued PDF fails to render", async () => {

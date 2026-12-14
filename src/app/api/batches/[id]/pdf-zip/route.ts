@@ -24,10 +24,10 @@ export async function GET(
     const zip = await buildBatchPdfZip(getDb(), id);
     if (zip === null) return errorJson(404, "Batch not found", correlationId);
 
-    return new NextResponse(zip, {
+    return new NextResponse(zip.bytes, {
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": 'attachment; filename="batch-' + id + '.zip"',
+        "Content-Disposition": zip.contentDisposition,
         "Cache-Control": "private, no-store",
       },
     });

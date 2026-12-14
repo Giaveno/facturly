@@ -7,6 +7,7 @@ import type { listBatches } from "@/lib/batches/batches";
 import { ArrowUpFromLine, ArrowRight, Folder, Layers, Pencil } from "lucide-react";
 import { batchFilters, batchProgress, filterBatches, type BatchFilter } from "./batch-presentation";
 import styles from "./batch-list.module.css";
+import { BatchZipDownload } from "./batch-zip-download";
 import EmissionControls from "../review/emission-controls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
@@ -23,12 +24,13 @@ export function BatchStateCounts({ counts }: { counts: BatchCounts }) {
   </dl>;
 }
 
-export default function BatchList({ batches, environment }: { batches: Awaited<ReturnType<typeof listBatches>>; environment?: "production" | "homologacion" }) {
+export default function BatchList({ batches, downloadableBatchIds, environment }: { batches: Awaited<ReturnType<typeof listBatches>>; downloadableBatchIds: string[]; environment?: "production" | "homologacion" }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState<BatchFilter>("all");
   const visibleBatches = filterBatches(batches, filter);
+  const downloadable = new Set(downloadableBatchIds);
   async function act(id: string, action: "rename" | "close", name?: string) {
     setBusy(true);
     setMessage("");
@@ -78,6 +80,7 @@ export default function BatchList({ batches, environment }: { batches: Awaited<R
         <Link className={styles.review} aria-label={`Ver registros de ${batch.name}: Pendientes de revisión`} href={`/review?batch=${encodeURIComponent(batch.id)}`}>Ver registros<ArrowRight size={15} aria-hidden="true" /></Link>
         <button className={styles.close} type="button" disabled={busy || batch.closed || batch.counts.pending + batch.counts.reviewed + batch.counts.ready + batch.counts.processing + batch.counts.problems > 0} onClick={() => { if (window.confirm("¿Cerrar este lote? No se eliminará ningún ticket ni imagen.")) void act(batch.id, "close"); }}>Cerrar lote</button>
       </div>
+      {downloadable.has(batch.id) && <BatchZipDownload batchId={batch.id} />}
       <Dialog>
         <DialogTrigger asChild><button type="button" className={styles.details}>Detalle de estados</button></DialogTrigger>
         <DialogContent className={styles.statesDialog}>
