@@ -1,5 +1,7 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
+import { SearchCheck } from "lucide-react";
+import styles from "./invoices.module.css";
 import { HOMOLOGACION_UI_MS } from "@/adapters/arca/timeouts";
 import type { ConsultationReport } from "@/lib/invoices/reconciliation";
 import { formatCentavos } from "@/domain/money";
@@ -95,7 +97,7 @@ function Attempt({ row, enabled }: {
       <p>Verificada: no existía en ARCA en esa consulta. No describe el estado actual de la numeración: ese número puede haber sido utilizado posteriormente por otro comprobante.</p>
     </> : <p>{["incierto", "EMIT_ERROR", "EMITTING"].includes(row.status) ? SERIES_BLOCKED_UI_MESSAGE : `Estado local: ${row.status}. Resultado fiscal sin verificar; no implica rechazo confirmado.`}</p>}
     {!row.closedNoRecordAt && <>
-    <button type="button" onClick={consult} disabled={busy || cooldown || !enabled || !row.canConsult}>{busy ? "Consultando…" : "Consultar estado en ARCA (homologación)"}</button>
+    <button type="button" className={styles.action} aria-busy={busy} onClick={consult} disabled={busy || cooldown || !enabled || !row.canConsult}><SearchCheck size={16} aria-hidden="true" />{busy ? "Consultando…" : "Consultar estado en ARCA (homologación)"}</button>
     {(!enabled || !row.canConsult) && <p>Consulta bloqueada: se requiere homologación actual y una aprobación original verificable en homologación.</p>}
     </>}
     <div role="status" aria-live="polite">

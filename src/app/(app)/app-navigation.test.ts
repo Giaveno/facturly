@@ -1,11 +1,38 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/review" }));
+const navigation = vi.hoisted(() => ({ pathname: "/review", companyId: "" }));
+vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname }));
+vi.mock("./company-context", async () => {
+  const { companyHref } = await import("@/lib/company-context");
+  return { useCompanyContext: () => ({ href: (pathname: string) => companyHref(pathname, navigation.companyId) }) };
+});
+afterEach(() => { navigation.pathname = "/review"; navigation.companyId = ""; });
 import AppNavigation, { CurrentPageContext, MobileNavigation } from "./app-navigation";
 
 describe("workspace navigation", () => {
+  const destinations = ["/dashboard", "/", "/invoice-import", "/batches", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"];
+  it.each(destinations)("preserves %s as the active desktop/mobile destination without context", pathname => {
+    navigation.pathname = pathname;
+    for (const Component of [AppNavigation, MobileNavigation]) {
+      const html = renderToStaticMarkup(createElement(Component));
+      expect(html).toContain(`href="${pathname}"`);
+      expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    }
+  });
+  it.each(destinations)("adapts only supported links while preserving the active %s route with known context", pathname => {
+    navigation.pathname = pathname;
+    navigation.companyId = "11111111-1111-4111-8111-111111111111";
+    for (const Component of [AppNavigation, MobileNavigation]) {
+      const html = renderToStaticMarkup(createElement(Component));
+      expect(html).toContain(`href="/?clientId=${navigation.companyId}"`);
+      expect(html).toContain(`href="/invoice-import?clientId=${navigation.companyId}"`);
+      expect(html).toContain(`href="/review?company=${navigation.companyId}&amp;status=pending&amp;page=1"`);
+      for (const route of destinations.filter(route => !["/", "/invoice-import", "/review"].includes(route))) expect(html).toContain(`href="${route}"`);
+      expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    }
+  });
   it("keeps logout reachable inside the mobile dialog", () => {
     const html = renderToStaticMarkup(createElement(MobileNavigation));
     expect(html).toContain('aria-controls="mobile-navigation"');
@@ -15,7 +42,7 @@ describe("workspace navigation", () => {
   });
   it("preserves every real destination and the current page", () => {
     const html = renderToStaticMarkup(createElement(AppNavigation));
-    for (const href of ["/", "/batches", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"]) {
+    for (const href of ["/dashboard", "/", "/invoice-import", "/batches", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"]) {
       expect(html).toContain(`href="${href}"`);
     }
     expect(html).toMatch(/<a(?=[^>]*href="\/review")(?=[^>]*aria-current="page")[^>]*>/);

@@ -1,8 +1,9 @@
-import { eq } from "drizzle-orm";
-import { invoices, issuedInvoices, comprobantes } from "@/lib/db/schema";
+import { and, eq, isNotNull, lte } from "drizzle-orm";
+import { issuedInvoices, comprobantes, emissionSeriesClaims } from "@/lib/db/schema";
 import { loadInvoiceContext } from "@/lib/review/workflow";
 import { assertRowEmittable } from "@/domain/emission";
 import { createApprovalSnapshot, matchesApprovalSnapshot } from "@/domain/approval-snapshot";
+import { buildReviewFiscalData } from "@/domain/review-fiscal-data";
 import type { ComprobanteItem } from "@/domain/comprobantes";
 import { assertEmissionConfiguration } from "@/adapters/arca/emissions";
 import { emitComprobante, recoverSeriesClaim, type ComprobanteEmissionDeps, type ComprobanteEmissionInput } from "./comprobante-emission-service";
@@ -36,14 +37,16 @@ export async function reviewEmissionInput(deps: ComprobanteEmissionDeps, invoice
   if (historical) throw new Error("La factura tiene una reserva histórica y no puede reenviarse a ARCA.");
   const { cbteTipo, receptorDocTipo, receptorDocNro, condicionIvaReceptorId, fechaEmision, importeNetoCentavos, importeIvaCentavos, importeTotalCentavos } = invoice;
   if (cbteTipo == null || receptorDocTipo == null || receptorDocNro == null || condicionIvaReceptorId == null || !fechaEmision || importeNetoCentavos == null || importeIvaCentavos == null || importeTotalCentavos == null) throw new Error("La aprobación no contiene todos los datos fiscales.");
+  const fiscal = buildReviewFiscalData({ ...row, issuerCondition: client.condicionIva }, null);
   const fallback: ComprobanteItem = { descripcion: row.fields.name || "Comprobante revisado", netoCentavos: importeNetoCentavos, ivaCentavos: importeIvaCentavos, exentoCentavos: 0, tributosCentavos: 0, totalCentavos: importeTotalCentavos, alicuota: cbteTipo === 11 ? 0 : invoice.taxRate as ComprobanteItem["alicuota"] };
   const detailed: ComprobanteItem[] | undefined = invoice.approvalSnapshot.itemSnapshot ? JSON.parse(invoice.approvalSnapshot.itemSnapshot) : undefined;
   return {
     empresaId: client.id, idempotencyKey: reviewIdempotencyKey(invoiceId), emisorCuit: snapshot.issuerCuit, emisorCondicionIva: snapshot.issuerCondition,
-    cbteTipo, ptoVta: snapshot.ptoVta, concepto: 1, docTipo: receptorDocTipo, docNro: receptorDocNro,
+    cbteTipo, ptoVta: snapshot.ptoVta, concepto: fiscal.concepto,
+    ...(row.source?.data.concept === 2 || row.source?.data.concept === 3 ? { serviceFrom: fiscal.serviceFrom, serviceTo: fiscal.serviceTo, paymentDue: fiscal.paymentDue } : {}), docTipo: receptorDocTipo, docNro: receptorDocNro,
     condicionIvaReceptor: condicionIvaReceptorId, fecha: fechaEmision,
     importeNetoCentavos, importeIvaCentavos, importeTotalCentavos, importeExentoCentavos: 0, importeTributosCentavos: 0,
-    items: detailed?.length ? detailed : [fallback],
+    items: fiscal.items ?? (detailed?.length ? detailed : [fallback]),
   };
 }
 
@@ -55,9 +58,10 @@ export async function emitReviewedInvoice(deps: ComprobanteEmissionDeps, invoice
 }
 
 /** Failures retain the approved work item; retries always reuse its fiscal key. */
-export async function emitReviewedBatch(deps: ComprobanteEmissionDeps, invoiceIds?: string[]) {
+export async function emitReviewedBatch(deps: ComprobanteEmissionDeps, invoiceIds: string[]) {
   assertEmissionConfiguration(deps.env ?? process.env);
-  const ids = invoiceIds ?? (await deps.db.select({ id: invoices.id }).from(invoices).where(eq(invoices.status, "APPROVED"))).map(r => r.id);
+  if (!Array.isArray(invoiceIds) || !invoiceIds.length) throw new Error("Se requiere una selección explícita de comprobantes.");
+  const ids = invoiceIds;
   const outcomes: import("./emission-service").EmissionBatchResult[] = [];
   for (const invoiceId of ids) {
     try {
@@ -65,13 +69,13 @@ export async function emitReviewedBatch(deps: ComprobanteEmissionDeps, invoiceId
       outcomes.push({ invoiceId, outcome: result.estado === "aprobado" ? (result.emitted ? "emitted" : "already_emitted") : result.estado === "incierto" ? "failed_transient" : "failed_permanent", error: result.errores ?? undefined });
     } catch (error) {
       const diagnostic = error instanceof ArcaError ? safeEmissionError(error, error.stage ?? "issuance") : undefined;
-      outcomes.push({ invoiceId, outcome: "failed_transient", error: diagnostic?.message ?? "No se pudo completar la emisiÃ³n; revise el comprobante antes de reintentar.", arcaCode: diagnostic?.code, stage: diagnostic?.stage, category: diagnostic?.category, providerCodes: diagnostic?.providerCodes, httpStatus: diagnostic?.httpStatus });
+      outcomes.push({ invoiceId, outcome: "failed_transient", error: diagnostic?.message ?? "No se pudo completar la emisión; revise el comprobante antes de reintentar.", arcaCode: diagnostic?.code, stage: diagnostic?.stage, category: diagnostic?.category, providerCodes: diagnostic?.providerCodes, httpStatus: diagnostic?.httpStatus });
     }
   }
   return outcomes;
 }
 
-/** Scheduled recovery consults canonical reservations only and never issues. */
+/** Scheduled recovery consults canonical reservations, clears abandoned series and never issues. */
 export async function recoverCanonicalSeries(deps: ComprobanteEmissionDeps) {
   const environment = resolveEmissionEnvironment(deps.env ?? process.env, deps.environment);
   assertGatewayEnvironment(deps.gateway, environment);
@@ -87,6 +91,22 @@ export async function recoverCanonicalSeries(deps: ComprobanteEmissionDeps) {
     await recoverSeriesClaim(deps, { key, environment: storedEnvironment, emisorCuit: row.emisorCuit, ptoVta: row.ptoVta, cbteTipo: row.cbteTipo });
     const [resolved] = await deps.db.select().from(comprobantes).where(eq(comprobantes.id, row.id));
     recovered.push({ invoiceId: row.id, outcome: resolved?.estado === "aprobado" ? "already_emitted" : resolved?.estado === "rechazado" ? "failed_permanent" : "failed_transient" });
+  }
+  // A worker can stop after taking the series but before inserting any
+  // canonical reservation. There is no row to drive the usual sweep in that
+  // case. Recover the expired owner via the same read-only CAS path.
+  const expired = await deps.db.select({ key: emissionSeriesClaims.seriesKey }).from(emissionSeriesClaims)
+    .where(and(isNotNull(emissionSeriesClaims.owner), lte(emissionSeriesClaims.leaseExpiresAtMs, (deps.now ?? (() => new Date()))().getTime())));
+  for (const { key } of expired) {
+    if (seen.has(key)) continue;
+    let tuple: unknown;
+    try { tuple = JSON.parse(key); } catch { continue; }
+    if (!Array.isArray(tuple) || tuple.length !== 4) continue;
+    const [env, cuit, pos, type] = tuple;
+    if (env !== environment || typeof cuit !== "string" || !/^\d{11}$/.test(cuit) ||
+      typeof pos !== "number" || !Number.isInteger(pos) || pos < 1 ||
+      typeof type !== "number" || !Number.isInteger(type) || type < 1) continue;
+    await recoverSeriesClaim(deps, { key, environment: storedEnvironment, emisorCuit: cuit, ptoVta: pos, cbteTipo: type });
   }
   return recovered;
 }

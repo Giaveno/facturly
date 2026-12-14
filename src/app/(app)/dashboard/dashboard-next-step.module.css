@@ -1,0 +1,21 @@
+.card { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow); }
+.heading { padding: 22px 23px 17px; }
+.heading h2 { font-size: 17px; font-weight: 750; letter-spacing: -.4px; margin: 0; }
+.heading p { font-size: 10px; color: var(--muted); margin: 5px 0 0; }
+.tasks { padding: 0 19px 11px; }
+.row { padding: 14px 0; display: flex; align-items: center; gap: 11px; border-bottom: 1px solid #efedf2; text-decoration: none; }
+.row:last-child { border-bottom: 0; }
+.icon { width: 34px; height: 34px; flex-shrink: 0; background: #fff0f3; color: #d53044; display: grid; place-items: center; border-radius: 8px; }
+.icon svg { width: 17px; height: 17px; }
+.blue { background: #e9f6fe; color: #5e8daa; }
+.copy { flex: 1; min-width: 0; }
+.copy strong { font-size: 11px; font-weight: 550; display: block; margin-bottom: 4px; color: #3f3540; }
+.copy span { font-size: 9px; color: var(--muted); display: block; }
+.copy nav { display: grid; gap: 5px; margin-top: 7px; font-size: 10px; }
+.copy a { color: var(--primary); }
+.count { font-family: Manrope, system-ui, sans-serif; font-size: 16px; font-weight: 750; }
+.row > svg { width: 12px; height: 12px; color: var(--muted); }
+.note { margin: 1px 18px 20px; padding: 12px; background: #f4faff; border: 1px dashed #d9eaf5; border-radius: 7px; font-size: 10px; color: #627889; line-height: 1.7; }
+.note strong { display: block; color: #496d85; font-size: 11px; margin-bottom: 3px; }
+@media (max-width: 1250px) { .heading { padding: 19px 19px 16px; } .heading h2 { font-size: 15px; } }
+@media (max-width: 760px) { .heading { padding: 18px; } .heading h2 { font-size: 14px; } }

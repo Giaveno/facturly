@@ -1,5 +1,6 @@
 import React from "react";
 import Link from "next/link";
+import { ArrowRight, Download, ExternalLink, Files } from "lucide-react";
 import { listReservedAttempts } from "@/lib/invoices/reconciliation";
 import { ReservedAttempts } from "./reserved-attempts";
 import { getDb } from "@/lib/db/client";
@@ -29,7 +30,7 @@ export default async function InvoicesPage() {
       <div className={`page-heading ${styles.heading}`}><div><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount} comprobantes aprobados</span></div>
       <ComprobantesList originalTickets={originalTickets} originalBatches={originalBatches} />
       {approvedCount === 0 && rows.length === 0 ? (
-        <div className="empty-state"><strong>Todavía no hay facturas emitidas.</strong><p>Las facturas aparecerán acá una vez que se hayan emitido.</p><Link className={styles.primary} href="/review">Ir a revisión</Link></div>
+        <div className="empty-state"><strong>Todavía no hay facturas emitidas.</strong><p>Las facturas aparecerán acá una vez que se hayan emitido.</p><Link className={styles.primary} href="/review">Ir a revisión<ArrowRight size={16} aria-hidden="true" /></Link></div>
       ) : rows.length > 0 ? (
         <section className="page-section historical-invoices" aria-label="Históricos, solo lectura"><h2>Históricos, solo lectura</h2><p>Comprobantes del flujo anterior. No se importan ni se reenvían a ARCA.</p><div className="table-wrap" role="region" aria-label="Comprobantes históricos, solo lectura" tabIndex={0}><table>
           <thead>
@@ -54,15 +55,16 @@ export default async function InvoicesPage() {
                 <td>Histórico, solo lectura</td>
                 <td>
                   {r.cae ? (
-                    <Link href={`/api/invoices/${r.invoiceId}/pdf`}>
+                    <Link className={styles.action} href={`/api/invoices/${r.invoiceId}/pdf`}>
+                      <Download size={16} aria-hidden="true" />
                       Descargar PDF
                     </Link>
                   ) : (
                     "—"
                   )}
                 </td>
-                <td><Link href={`/review?ticket=${encodeURIComponent(r.rowId)}`}>Ver ticket original</Link></td>
-                <td><Link href={`/review?batch=${encodeURIComponent(r.batchId)}`}>{r.batchName}</Link></td>
+                <td><Link className={styles.quiet} href={`/review?ticket=${encodeURIComponent(r.rowId)}`}><ExternalLink size={16} aria-hidden="true" />Ver ticket original</Link></td>
+                <td><Link className={styles.quiet} href={`/review?batch=${encodeURIComponent(r.batchId)}`}><Files size={16} aria-hidden="true" />{r.batchName}</Link></td>
               </tr>
             ))}
           </tbody>

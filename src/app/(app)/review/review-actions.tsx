@@ -3,6 +3,8 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { resolveReviewActionState } from "./review-action-state";
+import type { ApprovalSnapshot } from "@/domain/approval-snapshot";
+import EmissionControls from "./emission-controls";
 
 interface ReviewActionsProps {
   rowId: string;
@@ -12,6 +14,8 @@ interface ReviewActionsProps {
   blocked: boolean;
   failed: boolean;
   flagged: boolean;
+  expected?: ApprovalSnapshot;
+  environment?: "production" | "homologacion";
 }
 
 async function readError(res: Response): Promise<string> {
@@ -21,8 +25,8 @@ async function readError(res: Response): Promise<string> {
 
 /**
  * Per-row review actions. Wires the accountant's operations to the existing
- * server endpoints: confirm (PENDING → REVIEWED), approve (→ APPROVED, triggers
- * the async emit), reject/discard (with a reason), and payer-CUIT resolution for
+ * server endpoints: confirm (PENDING → REVIEWED), approve (→ APPROVED, pending
+ * explicit issuance), reject/discard (with a reason), and payer-CUIT resolution for
  * flagged rows. A BLOCKED row offers no approval.
  */
 export default function ReviewActions(props: ReviewActionsProps) {
@@ -49,11 +53,11 @@ export default function ReviewActions(props: ReviewActionsProps) {
   }
 
   const approve = () =>
-    window.confirm("Al aprobar, se iniciará el proceso de emisión del comprobante en ARCA. ¿Querés continuar?") &&
+    window.confirm("Aprobar deja el comprobante pendiente de facturar, sin solicitar emisión en ARCA. ¿Querés continuar?") &&
     run(
       () =>
-        fetch(`/api/invoices/${props.invoiceId}/approve`, { method: "POST" }),
-      "Aprobada. Se inició el proceso de emisión; el estado final puede tardar en actualizarse.",
+        fetch(`/api/invoices/${props.invoiceId}/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ expected: props.expected }) }),
+      "Aprobada. Pendiente de facturar; no se solicitó emisión.",
     );
 
   const confirm = () =>
@@ -144,8 +148,8 @@ export default function ReviewActions(props: ReviewActionsProps) {
     case "reviewed":
       return (
         <span>
-          <button type="button" onClick={approve} disabled={busy}>
-            Aprobar y emitir
+          <button type="button" onClick={approve} disabled={busy || !props.expected}>
+            Aprobar
           </button>
           <button type="button" onClick={reject} disabled={busy}>
             Rechazar
@@ -155,7 +159,7 @@ export default function ReviewActions(props: ReviewActionsProps) {
       );
 
     case "approved":
-      return <span>Aprobada; emisión en proceso</span>;
+      return <EmissionControls kind="invoice" id={props.invoiceId} environment={props.environment} ready={props.invoiceStatus === "APPROVED"} />;
 
     case "emitted":
       return <span>Emitida</span>;

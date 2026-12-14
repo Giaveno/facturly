@@ -42,6 +42,10 @@ export interface ComprobanteEmissionDeps {
   now?: () => Date;
   /** Test/observability seam after the durable reservation, before FECAESolicitar. */
   beforeArca?: () => Promise<void>;
+  /** Recheck the operator's environment at the queued issuance boundaries. */
+  assertIssuanceEnvironment?: () => void;
+  /** Fence durable request generation inside the fiscal reservation transaction. */
+  beforeReserve?: (tx: Db) => Promise<void>;
   /** Override for tests/operations; production defaults to at least ten minutes. */
   uncertainGraceMs?: number;
   env?: Record<string, string | undefined>;
@@ -176,7 +180,9 @@ export function comprobanteToFecaReq(row: typeof comprobantes.$inferSelect, orig
   return {
     cuit: row.emisorCuit, ptoVta: row.ptoVta, cbteTipo: row.cbteTipo as 1 | 6 | 11, cbteNro: row.cbteNro!,
     receptorDocTipo: row.docTipo, receptorDocNro: docNro, condicionIvaReceptorId: row.condicionIvaReceptor,
-    receptorRazonSocial: "", fechaEmision: row.fecha, fechaVto: row.fecha, moneda: "PES", cotizacion: 1,
+    concepto: row.concepto === 2 || row.concepto === 3 ? row.concepto : 1,
+    ...(row.concepto === 1 ? {} : { serviceFrom: row.serviceFrom ?? undefined, serviceTo: row.serviceTo ?? undefined, paymentDue: row.paymentDue ?? undefined }),
+    receptorRazonSocial: "", fechaEmision: row.fecha, fechaVto: row.paymentDue ?? row.fecha, moneda: "PES", cotizacion: 1,
     importeNeto: row.importeNetoCentavos, importeIva: row.importeIvaCentavos, importeTotal: row.importeTotalCentavos,
     taxRate: taxRate((row.items ?? []) as ComprobanteItem[]),
     cbtesAsoc: fecaAssociation(original),
@@ -341,6 +347,7 @@ async function persistById(db: Db, key: string, id: string, patch: Partial<typeo
 
 async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: ComprobanteEmissionInput): Promise<ComprobanteEmissionResult> {
   const env = deps.env ?? process.env;
+  deps.assertIssuanceEnvironment?.();
   assertEmissionConfiguration(env);
   const configuredEnvironment = resolveEmissionEnvironment(env, deps.environment);
   assertGatewayEnvironment(deps.gateway, configuredEnvironment);
@@ -375,6 +382,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
     const uncertainAt = staleClaim.uncertainSinceMs ?? staleClaim.leaseExpiresAtMs;
     if ((now().getTime() - uncertainAt) < grace) throw new ComprobanteEmissionError(SERIES_BLOCKED_MESSAGE);
   }
+  deps.assertIssuanceEnvironment?.();
   if (staleClaim?.uncertain && !staleClaim.owner) await clearUncertainClaim(deps.db, key, staleClaim);
   await claimSeries(deps.db, key, owner);
   tracePhase("claim");
@@ -384,6 +392,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
   let uncertainOutcome = false;
   let reconciliationCompleted = false;
   try {
+    deps.assertIssuanceEnvironment?.();
     await reconcileOrphans(deps.db, deps, key, environment, validated.emisorCuit, validated.ptoVta, validated.cbteTipo);
     const postReconciliationOrphans = await readOrphans(deps.db, key, environment, validated.emisorCuit, validated.ptoVta, validated.cbteTipo);
     if (postReconciliationOrphans.length > 0) throw new ComprobanteEmissionError(RECONCILIATION_UNCERTAIN_REASON);
@@ -399,18 +408,24 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
       if (existing.estado === "borrador") throw new ComprobanteEmissionError("El comprobante existente está en borrador y requiere aprobación explícita.");
       throw new ComprobanteEmissionError(RECONCILIATION_UNCERTAIN_REASON);
     }
+    deps.assertIssuanceEnvironment?.();
     tracePhase("last_number");
     const last = await deps.gateway.ultimoAutorizado(validated.emisorCuit, validated.ptoVta, validated.cbteTipo as 1 | 6 | 11);
     if (!Number.isInteger(last) || last < 0 || last >= 99_999_999) throw new ComprobanteEmissionError("FECompUltimoAutorizado devolvió un número inválido.");
     const cbteNro = last + 1;
-    const [reserved] = await withSeriesLock(deps.db, key, async (tx) => tx.insert(comprobantes).values({
-      empresaId: input.empresaId, ambiente: environment, emisorCuit: validated.emisorCuit, emisorCondicionIva: validated.emisorCondicionIva,
-      cbteTipo: validated.cbteTipo, ptoVta: validated.ptoVta, cbteNro, concepto: validated.concepto, docTipo: validated.docTipo, docNro: validated.docNro,
-      condicionIvaReceptor: validated.condicionIvaReceptor, fecha: validated.fecha, importeNetoCentavos: validated.importeNetoCentavos,
-      importeIvaCentavos: validated.importeIvaCentavos, importeExentoCentavos: validated.importeExentoCentavos, importeTributosCentavos: validated.importeTributosCentavos,
-      importeTotalCentavos: validated.importeTotalCentavos, items: validated.items, estado: "pendiente", idempotencyKey: input.idempotencyKey,
-      comprobanteAsociadoId: input.comprobanteAsociadoId ?? null,
-    }).returning());
+    const [reserved] = await withSeriesLock(deps.db, key, async (tx) => {
+      await deps.beforeReserve?.(tx);
+      deps.assertIssuanceEnvironment?.();
+      return tx.insert(comprobantes).values({
+        empresaId: input.empresaId, ambiente: environment, emisorCuit: validated.emisorCuit, emisorCondicionIva: validated.emisorCondicionIva,
+        cbteTipo: validated.cbteTipo, ptoVta: validated.ptoVta, cbteNro, concepto: validated.concepto, docTipo: validated.docTipo, docNro: validated.docNro,
+        serviceFrom: validated.serviceFrom, serviceTo: validated.serviceTo, paymentDue: validated.paymentDue,
+        condicionIvaReceptor: validated.condicionIvaReceptor, fecha: validated.fecha, importeNetoCentavos: validated.importeNetoCentavos,
+        importeIvaCentavos: validated.importeIvaCentavos, importeExentoCentavos: validated.importeExentoCentavos, importeTributosCentavos: validated.importeTributosCentavos,
+        importeTotalCentavos: validated.importeTotalCentavos, items: validated.items, estado: "pendiente", idempotencyKey: input.idempotencyKey,
+        comprobanteAsociadoId: input.comprobanteAsociadoId ?? null,
+      }).returning();
+    });
     if (!reserved) throw new ComprobanteEmissionError("No se pudo persistir la reserva del comprobante.");
     reservationPersisted = true;
     setTraceComprobante(reserved.id);
@@ -419,6 +434,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
     let remoteNumberAdvanced = false;
     try {
       await deps.beforeArca?.();
+      deps.assertIssuanceEnvironment?.();
       // Re-read ARCA immediately before dispatch. If the candidate has already
       // advanced remotely, never send it: consult the pinned number or leave it
       // uncertain for explicit recovery. This prevents reissuing a number ARCA
@@ -444,10 +460,12 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
       tracePhase("preparation");
       const request = comprobanteToFecaReq(reserved, creditAssociation);
       if (configuredEnvironment === "production") admitReviewedPilotRequest(request, input, env);
+      deps.assertIssuanceEnvironment?.();
       const result = await deps.gateway.issueInvoice(request, async () => {
         if (!await ownsSeriesClaim(deps.db, key, owner)) {
           throw new ComprobanteEmissionError("La reserva perdió el lock de la serie; requiere verificación manual.");
         }
+        deps.assertIssuanceEnvironment?.();
       }, () => {
         dispatched = true;
         tracePhase("dispatched");

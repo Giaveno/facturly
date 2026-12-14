@@ -27,20 +27,20 @@ it.each([{ issuerCondition: "ri" }, { issuerCondition: "exento" }, { recipientMo
   expect(await response.json()).toMatchObject({ error: "El piloto productivo solo admite Factura C, monotributista, ARS y consumidor final." });
   expect(getDb).not.toHaveBeenCalled(); expect(approveInvoice).not.toHaveBeenCalled(); expect(inngest.send).not.toHaveBeenCalled();
 });
-it("dispatches only after the selected production ticket is approved", async () => {
+it("keeps the selected production approval pending without dispatch", async () => {
   const response = await POST(request(), context());
   expect(response.status).toBe(200); expect(await response.json()).toEqual({ id, status: "APPROVED" });
   expect(approveInvoice).toHaveBeenCalledWith({}, undefined, id, undefined, expected, "production");
-  expect(inngest.send).toHaveBeenCalledWith({ name: "emit/batch.requested", data: { invoiceIds: [id], idempotencyKey: id } });
+  expect(inngest.send).not.toHaveBeenCalled();
 });
 it("does not dispatch when current stored approval context rejects a plausible display snapshot", async () => {
   vi.mocked(approveInvoice).mockRejectedValueOnce(new InvoiceStateError(id, "REVIEWED", "approve", "changed snapshot"));
   const response = await POST(request(), context());
   expect(response.status).toBe(409); expect(inngest.send).not.toHaveBeenCalled();
 });
-it("preserves homologation approval dispatch", async () => {
+it("preserves homologation approval without dispatch", async () => {
   vi.stubEnv("ARCA_ENV", "homologacion"); vi.stubEnv("ARCA_PRODUCTION_PILOT_INVOICE_ID", undefined);
   const response = await POST(request({ environment: "homologacion" }), context());
   expect(response.status).toBe(200); expect(await response.json()).toEqual({ id, status: "APPROVED" });
-  expect(inngest.send).toHaveBeenCalledWith({ name: "emit/batch.requested", data: { invoiceIds: [id], idempotencyKey: id } });
+  expect(inngest.send).not.toHaveBeenCalled();
 });

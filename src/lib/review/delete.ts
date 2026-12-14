@@ -1,5 +1,5 @@
 import { eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { auditLog, batches, invoices, issuedInvoices, ocrRows, photos, receiptCleanup } from "@/lib/db/schema";
+import { excelInvoiceRows, invoiceImportReceipts, auditLog, batches, invoices, issuedInvoices, ocrRows, photos, receiptCleanup } from "@/lib/db/schema";
 import type { Db } from "@/lib/db/types";
 import type { ReceiptStorage } from "@/ports/receipt-storage";
 import { withRowLock } from "./locks";
@@ -48,7 +48,7 @@ export async function deleteReceiptRow(db: Db, storage: ReceiptStorage, rowId: s
       if (!(await tx.select({id: photos.id}).from(photos).where(eq(photos.storageKey, photo.storageKey)).limit(1)).length) {
         await enqueueReceiptCleanup(tx, rowId, photo.storageKey);
       }
-      if (!(await tx.select({id: photos.id}).from(photos).where(eq(photos.batchId, photo.batchId)).limit(1)).length) {
+      if (!(await tx.select({id: photos.id}).from(photos).where(eq(photos.batchId, photo.batchId)).limit(1)).length && !(await tx.select({id: excelInvoiceRows.id}).from(excelInvoiceRows).where(eq(excelInvoiceRows.batchId, photo.batchId)).limit(1)).length && !(await tx.select({id: invoiceImportReceipts.id}).from(invoiceImportReceipts).where(eq(invoiceImportReceipts.batchId, photo.batchId)).limit(1)).length) {
         await tx.delete(batches).where(eq(batches.id, photo.batchId));
       }
     }

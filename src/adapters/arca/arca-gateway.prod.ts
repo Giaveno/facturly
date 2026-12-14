@@ -143,7 +143,7 @@ export class ArcaGatewayProd implements ArcaGateway {
         existing.moneda === req.moneda && existing.cotizacion === req.cotizacion && existing.docTipo === req.receptorDocTipo &&
         existing.docNro === req.receptorDocNro && existing.fechaEmision === req.fechaEmision.replaceAll("-", "") &&
         (existing.condicionIvaReceptorId == null || existing.condicionIvaReceptorId === req.condicionIvaReceptorId) &&
-        (existing.concepto == null || existing.concepto === 1) &&
+        ((req.concepto ?? 1) === 1 ? existing.concepto == null || existing.concepto === 1 : existing.concepto === req.concepto && existing.serviceFrom === req.serviceFrom?.replaceAll("-", "") && existing.serviceTo === req.serviceTo?.replaceAll("-", "") && existing.paymentDue === req.paymentDue?.replaceAll("-", "")) &&
         [existing.impTotConcCentavos, existing.impOpExCentavos, existing.impTribCentavos].every(value => value == null || value === 0)) {
         return {
           cae: existing.cae,

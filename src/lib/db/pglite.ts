@@ -24,9 +24,9 @@ export interface PgliteDbHandle {
   close: () => Promise<void>;
 }
 
-/** Boots a fresh in-process Postgres and applies the full migration set. */
-export async function createPgliteDb(): Promise<PgliteDbHandle> {
-  const client = new PGlite();
+/** Boots in-memory Postgres by default; a data directory allows restart tests. */
+export async function createPgliteDb(dataDir?: string): Promise<PgliteDbHandle> {
+  const client = new PGlite(dataDir);
   const db = drizzle(client, { schema });
   await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
   return {

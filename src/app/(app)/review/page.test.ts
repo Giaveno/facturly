@@ -15,6 +15,14 @@ function result(rows: ReviewInvoiceRow[], query = parseReviewQuery({})) {
   return { rows, query, counts: { ...emptyReviewCounts(), pending: 60, history: 1 }, total: 60, page: query.page, pageCount: 3, missingTicket: false, companies: [{ id: "company", name: "Issuer" }], batches: [], selectedRowId: query.ticket || query.selected || undefined };
 }
 describe("bounded review page", () => {
+  it.each(["batch", "ticket"])("keeps explicit %s identity authoritative over incompatible ambient company", async identity => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const params = { [identity]: id, company: "not-a-company", status: "ready" };
+    const query = parseReviewQuery({ [identity]: id, status: "ready" });
+    vi.mocked(listReviewPage).mockResolvedValue(result([], query));
+    await Page({ searchParams: Promise.resolve(params) });
+    expect(listReviewPage).toHaveBeenLastCalledWith({}, query);
+  });
   it("uses the server page, complete counters and URL-backed filters rather than the legacy full-history read", async () => {
     const query = parseReviewQuery({ page: "2", q: "Payer", from: "2026-01-01", to: "2026-12-31" });
     vi.mocked(listReviewPage).mockResolvedValue(result([{ ...original, invoiceStatus: "PENDING" }], query));
@@ -33,6 +41,18 @@ describe("bounded review page", () => {
     expect(html).toContain("Ticket original · solo lectura");
     expect(html).not.toContain(">Editar datos<");
     expect(html).not.toContain(">Aprobar<");
+  });
+  it("does not present a missing environment as homologation for approved invoices", async () => {
+    vi.stubEnv("ARCA_ENV", undefined);
+    try {
+      const query = parseReviewQuery({ status: "ready" });
+      vi.mocked(listReviewPage).mockResolvedValue(result([{ ...original, invoiceStatus: "APPROVED" }], query));
+      const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ status: "ready" }) }));
+      expect(html).toContain("Entorno fiscal no disponible");
+      expect(html).not.toContain("Homologación · PRUEBA");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it("does not substitute another historical ticket for a missing explicit selection", async () => {
     vi.mocked(listReviewPage).mockResolvedValue({ ...result([]), missingTicket: true });

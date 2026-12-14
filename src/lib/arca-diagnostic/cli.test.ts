@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runCli, HELP } from "./cli";
 import { execFile } from "node:child_process";
+import { tmpdir } from "node:os";
 import { DiagnosticError, type DiagnosticReport } from "./production-connectivity";
 
 export const validArgs = ["--environment", "production", "--certificate", "synthetic-cert", "--private-key", "synthetic-key", "--represented-cuit", "20123456786", "--point-of-sale", "2"];
@@ -38,8 +39,11 @@ describe("production diagnostic CLI", () => {
     [[], 2, "", "Invalid arguments. Use --help.\n"],
     [validArgs, 2, "", "DATABASE_URL is required.\n"],
   ] as const)("entrypoint safe preparation paths have exact streams", async (args, exitCode, stdout, stderr) => {
+    const tempRoot = tmpdir();
+    // Keep DATABASE_URL absent while preserving the runner's temporary directory boundary.
+    const env: NodeJS.ProcessEnv = { NODE_ENV: "test", TEMP: tempRoot, TMP: tempRoot, TMPDIR: tempRoot, TSX_DISABLE_CACHE: "1" };
     const result = await new Promise<{ code: number; stdout: string; stderr: string }>(resolve => {
-      execFile(process.execPath, ["--import", "tsx", "scripts/production-connectivity-diagnostic.ts", ...args], { env: { NODE_ENV: "test" }, timeout: 10000, encoding: "utf8" }, (error, out, err) => {
+      execFile(process.execPath, ["--import", "tsx", "scripts/production-connectivity-diagnostic.ts", ...args], { env, timeout: 10000, encoding: "utf8" }, (error, out, err) => {
         resolve({ code: error && typeof error.code === "number" ? error.code : error ? -1 : 0, stdout: out, stderr: err });
       });
     });

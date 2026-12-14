@@ -27,6 +27,10 @@ describe("invoices approved count", () => {
   });
   it("shows the empty state only when neither source contains issued invoices", async () => {
     vi.mocked(countApprovedComprobantes).mockResolvedValueOnce(0);
-    expect(renderToStaticMarkup(await Page())).toContain("empty-state");
+    const html = renderToStaticMarkup(await Page());
+    expect(html).toContain("empty-state");
+    expect(html).toContain('href="/review"');
+    expect(html).toContain("Ir a revisión");
+    expect(html).toContain("0 comprobantes aprobados");
   });
 });

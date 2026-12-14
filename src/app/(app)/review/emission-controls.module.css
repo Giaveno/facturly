@@ -1,0 +1,13 @@
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.controls > p, .request { flex-basis: 100%; font-size: 13px; line-height: 1.6; }
+.context { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); gap: 8px 16px; margin: 0; font-size: 14px; line-height: 1.5; }
+.context dt, .note { color: var(--muted); }
+.context dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.note { margin: 0; font-size: 13px; line-height: 1.6; }
+.request { padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+.request p { margin: 0 0 8px; }
+.status { min-height: 2lh; margin: 0; overflow-wrap: anywhere; }
+.results { margin-bottom: 8px; }
+.results summary { min-height: 24px; cursor: pointer; font-weight: 600; }
+.results ul { max-height: 14rem; overflow: auto; overscroll-behavior: contain; padding-inline-start: 1.5rem; }
+.results li { overflow-wrap: anywhere; }

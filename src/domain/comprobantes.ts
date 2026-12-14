@@ -7,6 +7,8 @@ export type ComprobanteAmbiente = "homologacion" | "produccion";
 
 export interface ComprobanteItem {
   descripcion: string;
+  cantidad?: string;
+  precioUnitarioCentavos?: number;
   netoCentavos: number;
   ivaCentavos: number;
   exentoCentavos: number;
@@ -28,6 +30,9 @@ export interface ComprobanteValidationInput {
   cae?: string | null;
   caeVto?: string | null;
   concepto: number;
+  serviceFrom?: string;
+  serviceTo?: string;
+  paymentDue?: string;
   docTipo: number;
   docNro: string | number;
   condicionIvaReceptor: number;
@@ -117,6 +122,15 @@ function validateDocument(docTipo: number, docNro: string | number, issues: stri
  * Pure pre-emission validation. It performs no database or gateway calls and
  * returns a normalized value suitable for a later emission service.
  */
+export function serviceDateIssues(concept: number, date: string, serviceFrom?: string, serviceTo?: string, paymentDue?: string): string[] {
+  const issues: string[] = [];
+  if (concept === 2 || concept === 3) {
+    if (!validateDate(serviceFrom) || !validateDate(serviceTo) || !serviceFrom || !serviceTo || serviceFrom > serviceTo) issues.push("El período de servicio debe contener fechas reales y ordenadas");
+    if (!validateDate(paymentDue) || !paymentDue || paymentDue < date) issues.push("El vencimiento de pago debe ser igual o posterior a la fecha fiscal");
+  } else if ([serviceFrom, serviceTo, paymentDue].some(value => value !== undefined)) issues.push("Productos no admite fechas de servicio");
+  return issues;
+}
+
 export function validateComprobante(input: ComprobanteValidationInput): ValidatedComprobante {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ComprobanteValidationError(["Los datos del comprobante no son válidos"]);
@@ -151,6 +165,7 @@ export function validateComprobante(input: ComprobanteValidationInput): Validate
     issues.push("Un comprobante aprobado requiere CAE, CAE vencimiento y CbteNro");
   }
   if (![1, 2, 3].includes(input.concepto)) issues.push("Concepto no es válido");
+  issues.push(...serviceDateIssues(input.concepto, input.fecha, input.serviceFrom, input.serviceTo, input.paymentDue));
   if (!RECEPTOR_IVA_IDS.has(input.condicionIvaReceptor)) issues.push("CondicionIVAReceptorId no es válida");
   if (!validateDate(input.fecha)) issues.push("Fecha no es válida");
   if (input.observaciones != null && typeof input.observaciones !== "string") issues.push("Observaciones ARCA no son válidas");
@@ -184,6 +199,14 @@ export function validateComprobante(input: ComprobanteValidationInput): Validate
     if (![item.netoCentavos, item.ivaCentavos, item.exentoCentavos, item.tributosCentavos, item.totalCentavos].every(isSafeCentavos)) {
       issues.push(`Ítem ${index + 1}: importes inválidos`);
       continue;
+    }
+    if (item.cantidad !== undefined || item.precioUnitarioCentavos !== undefined) {
+      if (typeof item.cantidad !== "string" || !/^\d{1,15}(?:\.\d{1,3})?$/.test(item.cantidad) || !isSafeCentavos(item.precioUnitarioCentavos) || item.precioUnitarioCentavos === 0) issues.push(`Ítem ${index + 1}: cantidad o precio inválido`);
+      else {
+        const [whole = "0", fraction = ""] = item.cantidad.split(".");
+        const quantity = BigInt(whole) * BigInt(1000) + BigInt(fraction.padEnd(3, "0"));
+        if (quantity <= BigInt(0) || quantity * BigInt(item.precioUnitarioCentavos) !== BigInt(item.totalCentavos) * BigInt(1000)) issues.push(`Ítem ${index + 1}: cantidad por precio no coincide con el total`);
+      }
     }
     const hasValidRate = (TAX_RATES as readonly number[]).includes(item.alicuota);
     if (!hasValidRate) issues.push(`Ítem ${index + 1}: alícuota no admitida`);

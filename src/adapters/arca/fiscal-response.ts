@@ -144,8 +144,14 @@ export function parseConsultation(xml: string): FecompConsultarResult {
         cotizacion = Number(d.MonCotiz);
     }
     b.observations(d.Observaciones, "Obs");
+    const concepto = b.optionalNumber(d.Concepto, 3);
+    // WSFE returns empty optional service date elements for goods (Concepto 1).
+    const serviceDate = (value: unknown) => value === undefined || (concepto === 1 && value === "") ? null : b.date(value);
     return { resultado: d.Resultado as string, cae, caeFchVto, cbteNro, emissionType,
-        condicionIvaReceptorId: b.optionalNumber(d.CondicionIVAReceptorId, 999), concepto: b.optionalNumber(d.Concepto, 3),
+        serviceFrom: serviceDate(d.FchServDesde),
+        serviceTo: serviceDate(d.FchServHasta),
+        paymentDue: serviceDate(d.FchVtoPago),
+        condicionIvaReceptorId: b.optionalNumber(d.CondicionIVAReceptorId, 999), concepto,
         impTotConcCentavos: money(d.ImpTotConc), impOpExCentavos: money(d.ImpOpEx), impTribCentavos: money(d.ImpTrib),
         ptoVta: b.optionalNumber(d.PtoVta, 99999), cbteTipo: b.optionalNumber(d.CbteTipo, 999),
         docTipo: b.optionalNumber(d.DocTipo, 999), docNro: b.optionalNumber(d.DocNro, 99999999999, true),

@@ -1,5 +1,6 @@
 import React from "react";
 import type { ReviewInvoiceRow } from "@/lib/review/read-model";
+import { conceptLabel } from "./excel-details";
 import { buildReviewFiscalData } from "@/domain/review-fiscal-data";
 
 const money = (value: number) => new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" }).format(value / 100);
@@ -15,13 +16,14 @@ export default function FiscalPreview({ row, environment }: { row: ReviewInvoice
     ["Empresa emisora", row.razonSocial], ["CUIT emisor", row.issuerCuit], ["Condición IVA emisor", row.issuerCondition],
     ["Punto de venta (PtoVta)", row.ptoVta],
     ["Tipo de comprobante (CbteTipo)", fiscal.cbteTipo === 1 ? "Factura A (001)" : fiscal.cbteTipo === 6 ? "Factura B (006)" : fiscal.cbteTipo === 11 ? "Factura C (011)" : pending],
-    ["Concepto", "Productos (1)"], ["Cantidad de comprobantes (CantReg)", 1],
+    ["Concepto", conceptLabel(fiscal.concepto)], ["Cantidad de comprobantes (CantReg)", 1],
     ["Número (CbteDesde / CbteHasta)", "Se reserva al emitir; todavía no está asignado"],
     ["Receptor (referencia local)", fiscal.receptorRazonSocial],
     ["Tipo de documento (DocTipo)", fiscal.receptorDocTipo], ["Número de documento (DocNro)", fiscal.receptorDocNro],
     ["Condición IVA receptor (CondicionIVAReceptorId)", fiscal.condicionIvaReceptorId ?? pending],
-    ["Fecha fiscal (CbteFch)", "Día de la aprobación en Argentina; no la fecha de la imagen"],
-    ["Vencimiento de pago (FchVtoPago)", "No se envía para Productos (Concepto 1)"],
+    ["Fecha fiscal (CbteFch)", row.source?.data.date ?? "Día de la aprobación en Argentina; no la fecha de la imagen"],
+    ["Vencimiento de pago (FchVtoPago)", fiscal.paymentDue ?? "No se envía para Productos (Concepto 1)"],
+    ...(fiscal.concepto === 1 ? [] : [["Servicio desde", fiscal.serviceFrom ?? "Falta fecha"], ["Servicio hasta", fiscal.serviceTo ?? "Falta fecha"]] satisfies Array<[string, string | number]>),
     ["Moneda (MonId)", "PES"], ["Cotización (MonCotiz)", 1],
     ["Neto (ImpNeto)", money(fiscal.amounts.net)], ["IVA (ImpIVA)", money(fiscal.amounts.iva)],
     ["No gravado (ImpTotConc)", money(0)], ["Exento (ImpOpEx)", money(0)], ["Tributos (ImpTrib)", money(0)],
@@ -32,6 +34,6 @@ export default function FiscalPreview({ row, environment }: { row: ReviewInvoice
   return <section className="fiscal-preview" aria-label="Detalle para facturar"><h3>Detalle completo para facturar</h3>
     <p className="source-note">Datos guardados que usará la emisión. Los valores pendientes se resolverán al aprobar; no se consultó ARCA para mostrar este detalle.</p>
     <dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    <p className="source-note">Ítems: este flujo OCR no extrae ni envía un detalle de productos a WSFE; envía los importes globales indicados. El nombre del receptor es una referencia local, no un campo enviado a WSFE. No se envían períodos de servicio, opcionales ni compradores adicionales.</p>
+    {row.source ? <p className="source-note">Ítem: {row.source.data.description} · Cantidad {row.source.data.quantity} · Precio unitario {money(row.source.data.unitPriceCentavos)} · Total {money(row.source.data.totalCentavos)}. El detalle se conserva en la factura; WSFE recibe los importes globales y, para servicios, sus fechas explícitas.</p> : <p className="source-note">Ítems: este flujo OCR no extrae ni envía un detalle de productos a WSFE; envía los importes globales indicados. El nombre del receptor es una referencia local, no un campo enviado a WSFE. No se envían períodos de servicio, opcionales ni compradores adicionales.</p>}
   </section>;
 }
