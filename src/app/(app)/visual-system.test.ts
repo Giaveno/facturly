@@ -15,6 +15,29 @@ import AppLayout from "./layout";
 
 vi.stubGlobal("React", React);
 
+describe("fiscal status in the shared header", () => {
+  it.each([
+    ["production", "false", undefined, "ARCA Producción", "Facturación desactivada"],
+    ["homologacion", "false", undefined, "ARCA Homologación", "Facturación desactivada"],
+    ["production", "true", "00000000-0000-4000-8000-000000000001", "ARCA Producción", "Facturación real habilitada"],
+    ["production", "true", undefined, "ARCA Producción", "Facturación bloqueada por configuración"],
+    ["homologacion", "true", undefined, "ARCA Homologación", "Facturación de prueba habilitada"],
+    [undefined, undefined, undefined, "ARCA sin configurar", "Facturación desactivada"],
+  ])("renders the environment and billing status (case %#)", async (environment, enabled, pilot, label, billing) => {
+    try {
+      vi.stubEnv("ARCA_ENV", environment);
+      vi.stubEnv("EMISSIONS_ENABLED", enabled);
+      vi.stubEnv("ARCA_PRODUCTION_PILOT_INVOICE_ID", pilot);
+      const html = renderToStaticMarkup(await AppLayout({ children: null }));
+      expect(html).toContain(label);
+      expect(html).toContain(billing);
+      if (pilot) expect(html).not.toContain(pilot);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 const css = readFileSync("src/app/globals.css", "utf8");
 
 function rules(selector: string) {
@@ -110,10 +133,11 @@ describe("ZIP-derived shared visual contract", () => {
 
   it("keeps the production environment label emphasized without losing narrow-screen wrapping", () => {
     const production = singleRule(".environment.environment-production");
-    declaration(production, "background", "#fff1f3");
-    declaration(production, "color", "#83213b");
+    declaration(production, "background", "#e9f8f1");
+    declaration(production, "color", "#126043");
     declaration(production, "font-size", "11px");
     declaration(production, "font-weight", "700");
+    declaration(singleRule(".billing-live"), "background", "#b31031");
     expect(media("max-width: 760px")).toMatch(/\.environment\s*\{[^}]*white-space: normal;/);
   });
 
