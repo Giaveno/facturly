@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import type { BatchSummary } from "@/lib/emission/batch-summary";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
@@ -19,6 +20,7 @@ interface RequestView {
   scope: string;
   invoiceIds: string[];
   dispatchedAt: string | null;
+  failedAt?: string | null;
   confirmedEnvironment: "production" | "homologacion" | null;
   retryState?: "blocked" | "done" | "active" | "schedule" | "reconcile" | "retry";
   items: RequestItem[];
@@ -58,13 +60,33 @@ export function countEmissionItems(items: readonly RequestItem[]) {
   }, { emitted: 0, pending: 0, problems: 0 });
 }
 
-function RequestResults({ items, scheduled }: { items: RequestItem[]; scheduled: boolean }) {
+const currency = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" });
+
+export function BatchTotals({ summary }: { summary: BatchSummary }) {
+  const { types, approved, pending, amounts } = summary;
+  return <dl className={styles.context}>
+    <dt>Aprobadas</dt><dd>{approved} · A {types.A} · B {types.B} · C {types.C}</dd>
+    <dt>Sin aprobar</dt><dd>{pending}</dd>
+    {amounts ? <>
+      <dt>Neto</dt><dd>{currency.format(amounts.net / 100)}</dd>
+      <dt>IVA</dt><dd>{currency.format(amounts.tax / 100)}</dd>
+      <dt>Total aprobado</dt><dd>{currency.format(amounts.total / 100)}</dd>
+    </> : approved > 0 && <><dt>Importes</dt><dd>Revisá los datos fiscales del lote.</dd></>}
+  </dl>;
+}
+
+function RequestResults({ items, scheduled, stopped }: { items: RequestItem[]; scheduled: boolean; stopped: boolean }) {
   const { emitted, pending, problems } = countEmissionItems(items);
   const [expanded, setExpanded] = useState(false);
-  return <details className={styles.results} onToggle={event => setExpanded(event.currentTarget.open)}>
+  return <>
+    {items.length > 1 && <div className={styles.progress}>
+      <progress aria-label="Comprobantes procesados" max={items.length} value={items.length - pending} />
+      <span>{items.length - pending} de {items.length} procesados</span>
+    </div>}
+    <details className={styles.results} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>{emitted} emitidas · {pending} pendientes · {problems} con problemas</summary>
-    {expanded && <ul tabIndex={0} aria-label="Resultados por comprobante">{items.map(item => <li key={item.invoiceId}>Comprobante {item.invoiceId.slice(0, 8)}: {item.result ? emissionOutcomeLabel(item.result.outcome) : item.state === "processing" ? "En emisión" : scheduled ? "En cola" : "Pendiente de programar"}{item.result?.error && <p>{item.result.error}</p>}</li>)}</ul>}
-  </details>;
+    {expanded && <ul tabIndex={0} aria-label="Resultados por comprobante">{items.map(item => <li key={item.invoiceId}>Comprobante {item.invoiceId.slice(0, 8)}: {item.result ? emissionOutcomeLabel(item.result.outcome) : item.state === "processing" ? (stopped ? "Resultado por verificar" : "En emisión") : stopped ? "En pausa" : scheduled ? "En cola" : "Pendiente de programar"}{item.result?.error && <p>{item.result.error}</p>}</li>)}</ul>}
+  </details></>;
 }
 
 export interface EmissionContext {
@@ -76,6 +98,7 @@ export interface EmissionContext {
   amount?: string;
   date?: string;
   batch?: string;
+  summary?: BatchSummary;
 }
 interface Props {
   kind: "invoice" | "batch";
@@ -119,6 +142,8 @@ export default function EmissionControls({ kind, id, ready = false, environment,
   const router = useRouter();
   const [requests, setRequests] = useState<RequestView[]>([]);
   const [busy, setBusy] = useState(false);
+  const [enabled, setEnabled] = useState(false);
+  const [summary, setSummary] = useState<BatchSummary>();
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
   const pendingIds = useRef(new Map<string, string>());
@@ -128,37 +153,62 @@ export default function EmissionControls({ kind, id, ready = false, environment,
   const scope = `${kind}:${id}`;
   const currentScope = useRef(scope);
   currentScope.current = scope;
+  const [recovery, setRecovery] = useState<RequestView | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const endpoint = `/api/${kind === "invoice" ? "invoices" : "batches"}/${id}/emit`;
-  async function refresh(targetScope = scope, targetEndpoint = endpoint) {
+  const refresh = useCallback(async (targetScope = scope, targetEndpoint = endpoint) => {
     const token = ++version.current;
-    const response = await fetch(targetEndpoint);
-    const body: unknown = await response.json();
-    if (!response.ok || !body || typeof body !== "object" || !("requests" in body) || !Array.isArray(body.requests) || !body.requests.every(isRequestView)) throw new Error("Invalid request state");
+    const response = await fetch(targetEndpoint + "?summary=1", { cache: "no-store" });
+    const body = await response.json();
+    if (!response.ok || !body || !Array.isArray(body.requests) || !body.requests.every(isRequestView)) throw new Error("Invalid request state");
     if (currentScope.current !== targetScope || token !== version.current) return;
+    setEnabled(body.enabled === true);
+    setSummary(body.summary ?? undefined);
     setRequests(body.requests);
     setLoaded(true);
-  }
-  useEffect(() => {
-    const token = ++version.current;
-    setLoaded(false); setRequests([]); setMessage(""); setConfirmation(null);
-    void fetch(endpoint).then(async response => {
-      const body: unknown = await response.json();
-      if (!response.ok || !body || typeof body !== "object" || !("requests" in body) || !Array.isArray(body.requests) || !body.requests.every(isRequestView)) throw new Error("Invalid request state");
-      if (token === version.current && currentScope.current === scope) { setRequests(body.requests); setLoaded(true); }
-    }).catch(() => { if (token === version.current) setMessage("No se pudo consultar la emisión. Actualice el estado antes de continuar."); });
-    return () => { ++version.current; };
   }, [endpoint, scope]);
+  useEffect(() => {
+    let active = true;
+    setLoaded(false); setEnabled(false); setSummary(undefined); setRecovery(null); setRequests([]); setMessage(""); setConfirmation(null);
+    void refresh().catch(() => {
+      if (active) setMessage("No se pudo consultar la emisión. Actualice el estado antes de continuar.");
+    });
+    return () => { active = false; };
+  }, [refresh]);
+
+  const processing = requests.some(request => request.retryState === "active");
+  useEffect(() => {
+    if (!processing || busy || confirmation || recovery) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (!active) return;
+      if (!document.hidden && !pending.current) {
+        try {
+          await refresh();
+          if (active) setMessage(previous => previous.startsWith("No se pudo actualizar el progreso") ? "" : previous);
+        }
+        catch { if (active) setMessage("No se pudo actualizar el progreso. Se volverá a consultar."); }
+      }
+      if (active) timer = setTimeout(poll, 4000);
+    }
+    timer = setTimeout(poll, 4000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [processing, busy, confirmation, recovery, refresh]);
+
+  const canStart = enabled && !processing && (kind === "invoice" ||
+    (!!summary?.amounts && !summary.pending && summary.environment === environment));
   function open(request?: RequestView) {
-    if (pending.current || !loaded || !isExplicitArcaEnvironment(environment) || (request && request.confirmedEnvironment !== environment)) return;
+    if (pending.current || !loaded || !enabled || (!request && !canStart) || !isExplicitArcaEnvironment(environment) || (request && request.confirmedEnvironment !== environment)) return;
     if (request && request.retryState !== "schedule" && request.retryState !== "retry") return;
     const targetScope = request?.scope ?? scope;
     if (!emissionRequestRoutes(scope, targetScope) || (request && kind === "invoice" && !request.invoiceIds.includes(id))) return;
-    const originalContext = request ? {} : contexts.current.get(pendingIds.current.get(targetScope) ?? "") ?? context;
+    const currentContext = summary ? { batch: context.batch, issuer: summary.issuer, issuerCuit: summary.issuerCuit, pointOfSale: summary.pointOfSale, summary } : context;
+    const originalContext = request ? {} : contexts.current.get(pendingIds.current.get(targetScope) ?? "") ?? currentContext;
     setConfirmation({ widgetScope: scope, scope: targetScope, context: { ...originalContext }, request, environment });
   }
   async function submit(snapshot: Confirmation) {
-    if (pending.current || currentScope.current !== snapshot.widgetScope) return;
+    if (!enabled || pending.current || currentScope.current !== snapshot.widgetScope) return;
     if (snapshot.environment !== environment) {
       setConfirmation(null);
       setMessage("El entorno fiscal cambió. Revise el entorno antes de volver a confirmar.");
@@ -174,7 +224,7 @@ export default function EmissionControls({ kind, id, ready = false, environment,
     const originalScope = snapshot.widgetScope;
     setBusy(true); setMessage(""); setConfirmation(null);
     try {
-      const response = await fetch(routes.post, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: true, confirmedEnvironment: snapshot.environment, requestId, retry: !!request, attempt: request?.attempt }) });
+      const response = await fetch(routes.post, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: true, confirmedEnvironment: snapshot.environment, requestId, retry: !!request, attempt: request?.attempt, batchBinding: snapshot.context.summary?.binding }) });
       const body: unknown = await response.json();
       const text = emissionSubmissionMessage(response.ok, body);
       if (currentScope.current === originalScope) {
@@ -183,16 +233,77 @@ export default function EmissionControls({ kind, id, ready = false, environment,
           if (currentScope.current === originalScope) setMessage(`${text} No se pudo actualizar el estado.`);
         });
       }
-      if (response.ok) pendingIds.current.delete(snapshot.scope);
+      if (response.ok || (response.status === 409 && !request)) {
+        pendingIds.current.delete(snapshot.scope);
+        contexts.current.delete(requestId);
+      }
       router.refresh();
     } catch { if (currentScope.current === originalScope) setMessage("No se pudo confirmar el resultado. Actualice el estado antes de reintentar; se conservará el identificador de solicitud."); }
     finally { pending.current = false; setBusy(false); }
   }
+  async function recover(request: RequestView) {
+    if (pending.current || enabled || kind !== "batch" || request.scope !== scope ||
+        !environment || request.confirmedEnvironment !== environment) return;
+    pending.current = true;
+    setBusy(true);
+    setRecovery(null);
+    setMessage("Consultando los resultados guardados…");
+    try {
+      const response = await fetch("/api/batches/" + id + "/recover", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirmRecovery: true, requestId: request.id, attempt: request.attempt, environment }),
+      });
+      const result = await response.json();
+      if (currentScope.current !== scope) return;
+      setMessage(response.ok
+        ? `Recuperadas: ${result.recovered} · Rechazadas: ${result.rejected} · Pendientes: ${result.pending} · Sin confirmar: ${result.unresolved}. La emisión sigue pausada.`
+        : result.error ?? "Actualizá el estado antes de volver a intentar.");
+    } catch {
+      if (currentScope.current === scope) setMessage("Se perdió la conexión. Verificá el estado antes de volver a intentar.");
+    } finally {
+      if (currentScope.current === scope) {
+        await refresh().catch(() => setMessage("Actualizá el estado del lote para comprobar la recuperación."));
+        router.refresh();
+      }
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
   const knownEnvironment = isExplicitArcaEnvironment(environment);
   const details = confirmation?.context;
   return <section className={styles.controls} aria-label={kind === "batch" ? "Emisión del lote" : "Emisión del comprobante"}>
+    {summary && <>
+      {summary.issuer && <p>{summary.issuer} · CUIT {summary.issuerCuit} · Punto de venta {String(summary.pointOfSale).padStart(4, "0")}</p>}
+      <BatchTotals summary={summary} />
+    </>}
+    {loaded && !enabled && <p>Emisión desactivada</p>}
+    {summary && summary.pending > 0 && <p>Completá la revisión antes de emitir el lote.</p>}
+    {summary?.environment && summary.environment !== environment && <p>El entorno de aprobación difiere del entorno actual.</p>}
+    <AlertDialog open={!!recovery} onOpenChange={open => { if (!open) setRecovery(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Recuperar lote interrumpido</AlertDialogTitle>
+          <AlertDialogDescription>
+            Se detendrá el intento seleccionado y se consultarán en ARCA los comprobantes con resultado incierto.
+            Las ventas pendientes quedarán en pausa hasta que confirmes un reintento por separado.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {recovery && <>
+          <p>{context.batch ?? id} · {environment === "production" ? "Producción" : "Homologación"}</p>
+          <RetrySelectionSummary request={recovery} />
+        </>}
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancelar</AlertDialogCancel>
+          <AlertDialogAction disabled={busy || enabled || !recovery} onClick={() => { if (recovery) void recover(recovery); }}>
+            Recuperar sin emitir
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
     <AlertDialog open={!!confirmation} onOpenChange={value => { if (!value) setConfirmation(null); }}>
-      {ready && (kind === "batch" || !requests.length) && <AlertDialogTrigger asChild><Button type="button" variant={kind === "batch" ? "outline" : "default"} size="lg" disabled={busy || !loaded || !knownEnvironment} onClick={() => open()}>{kind === "batch" ? "Emitir lote" : "Emitir factura"}</Button></AlertDialogTrigger>}
+      {ready && (kind === "batch" || !requests.length) && <AlertDialogTrigger asChild><Button type="button" variant={kind === "batch" ? "outline" : "default"} size="lg" disabled={busy || !loaded || !knownEnvironment || !canStart} onClick={() => open()}>{kind === "batch" ? "Emitir lote" : "Emitir factura"}</Button></AlertDialogTrigger>}
       <AlertDialogContent>
         <AlertDialogHeader><AlertDialogTitle>{confirmation?.request ? "Reintentar selección original" : kind === "batch" ? "Emitir lote aprobado" : "Emitir factura seleccionada"}</AlertDialogTitle><AlertDialogDescription>{confirmation?.environment === "homologacion" ? "Homologación · PRUEBA sin validez fiscal. Esta confirmación solicita una emisión de prueba en ARCA." : "Producción · Esta acción puede generar comprobantes fiscales reales en ARCA. Confirme únicamente si desea emitirlos."}</AlertDialogDescription></AlertDialogHeader>
         {confirmation?.request ? <p>Se conserva la selección de la solicitud original. No se agregarán comprobantes.</p> : kind === "batch" ? <p>Se solicitarán todos los comprobantes aprobados del lote, incluidos los que no están visibles en esta página. Se rechazará si falta aprobar alguno. No es solo la selección visible.</p> : <p>Se solicitará únicamente esta factura aprobada.</p>}
@@ -205,23 +316,28 @@ export default function EmissionControls({ kind, id, ready = false, environment,
           {details?.date && <><dt>Fecha</dt><dd>{details.date}</dd></>}
           {details?.amount && <><dt>Importe (ARS)</dt><dd>{details.amount}</dd></>}
         </dl>}
+        {details?.summary && <BatchTotals summary={details.summary} />}
         <p className={styles.note}>Aprobar no emite. Confirmar solicita la emisión; el resultado fiscal se consulta después.</p>
-        <AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction disabled={busy || !knownEnvironment || !confirmation} onClick={() => { if (confirmation) void submit(confirmation); }}>Confirmar solicitud</AlertDialogAction></AlertDialogFooter>
+        <AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction disabled={busy || !enabled || !knownEnvironment || !confirmation} onClick={() => { if (confirmation) void submit(confirmation); }}>Confirmar solicitud</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
     {showRefresh && <Button type="button" variant="ghost" size="lg" disabled={busy} onClick={() => { if (pending.current) return; pending.current = true; setBusy(true); void refresh().then(() => { if (currentScope.current === scope) { setMessage(""); router.refresh(); } }).catch(() => { if (currentScope.current === scope) setMessage("No se pudo actualizar el estado de emisión."); }).finally(() => { pending.current = false; setBusy(false); }); }}>Actualizar emisión</Button>}
     <p role="status" className={styles.status}>{!knownEnvironment ? "Entorno fiscal no disponible." : message}</p>
     {requests.map(request => <div className={styles.request} key={request.id}>
-      <p>Solicitud {request.id.slice(0, 8)} · {request.invoiceIds.length} comprobante(s) · {request.dispatchedAt ? "Programación confirmada" : "Programación pendiente"}</p>
-      <RequestResults items={request.items} scheduled={!!request.dispatchedAt} />
-      {request.retryState === "active" && <p>En cola o en proceso. Actualice el estado.</p>}
-      {request.retryState === "reconcile" && <p>Verifique los comprobantes pendientes de conciliación antes de reintentar.</p>}
+      <p>Solicitud {request.id.slice(0, 8)} · {request.invoiceIds.length} comprobante(s) · {request.retryState === "done" ? "Finalizada" : request.failedAt ? "Intento detenido" : request.dispatchedAt ? "Programación confirmada" : "Programación pendiente"}</p>
+      <RequestResults items={request.items} scheduled={!!request.dispatchedAt} stopped={!!request.failedAt} />
+      {request.retryState === "active" && <p>El intento figura activo. El progreso se actualiza automáticamente.</p>}
+      {kind === "batch" && request.scope === scope && request.confirmedEnvironment === environment && knownEnvironment && !enabled &&
+        (request.retryState === "active" || request.retryState === "reconcile" || (request.retryState === "retry" && request.items.some(item => item.state === "processing" || item.result?.outcome === "failed_transient"))) &&
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setRecovery(request)}>Recuperar lote interrumpido</Button>}
+      {request.retryState === "retry" && !enabled && <p>Las ventas pendientes quedan en pausa. El reintento requiere habilitar la emisión y confirmar por separado.</p>}
+      {request.retryState === "reconcile" && <p>Hay reservas sin confirmar. Esperá a que termine el período de seguridad y volvé a consultar antes de reintentar.</p>}
       {request.retryState === "blocked" && <p>Esta solicitud no registra un entorno fiscal confirmado.</p>}
       {(request.retryState === "schedule" || request.retryState === "retry") && (request.confirmedEnvironment === null
         ? <p>Esta solicitud no registra un entorno fiscal confirmado. Consulte su estado; no se puede reintentar.</p>
         : request.confirmedEnvironment !== environment
           ? <p>Esta solicitud solo puede reintentarse en su entorno original: {request.confirmedEnvironment === "production" ? "Producción" : "Homologación"}.</p>
-          : <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => open(request)}>{request.retryState === "schedule" ? "Reintentar programación" : "Reintentar solicitud original"}</Button>)}
+          : <Button type="button" variant="outline" size="lg" disabled={busy || !enabled} onClick={() => open(request)}>{request.retryState === "schedule" ? "Reintentar programación" : "Reintentar solicitud original"}</Button>)}
     </div>)}
   </section>;
 }

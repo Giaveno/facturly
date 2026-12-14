@@ -218,6 +218,11 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       const path = new URL(request.url).pathname;
       if (request.method === "POST" && path === "/api/invoice-import/preview") return invoiceImportHttp(request, "preview");
       if (request.method === "POST" && path === "/api/invoice-import/confirm") return invoiceImportHttp(request, "confirm");
+      const recovery = /^\/api\/batches\/([0-9a-f-]+)\/recover$/.exec(path)?.[1];
+      if (recovery && request.method === "POST") {
+        const { POST } = await import("@/app/api/batches/[id]/recover/route");
+        return POST(request, { params: Promise.resolve({ id: recovery }) });
+      }
       const batch = /^\/api\/batches\/([0-9a-f-]+)\/emit$/.exec(path)?.[1];
       if (batch && (request.method === "GET" || request.method === "POST")) return handleEmissionRequest(request, batch, "batch");
       return new Response(null, { status: 404 });
@@ -368,7 +373,30 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       expect(after.failedAt).toBeNull();
       expect(await dispatchResponse(first.attempt)).toHaveProperty("status", 409);
       expect(issue).toHaveBeenCalledTimes(completedBeforeStop);
-      console.info(`Abrupt daemon restart stayed fail-closed at ${completedBeforeStop}/${size}; no terminal callback observed`);
+      vi.stubEnv("EMISSIONS_ENABLED", "false");
+      const recover = () => fetch(endpoint.replace(/emit$/, "recover"), {
+        method: "POST", headers: { "content-type": "application/json", origin: appOrigin },
+        body: JSON.stringify({ confirmRecovery: true, environment: "homologacion", requestId, attempt: first.attempt }),
+      });
+      const response = await recover();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ pending: size - completedBeforeStop, recovered: 0, rejected: 0, unresolved: 0 });
+      const paused = await status();
+      expect(paused.retryState).toBe("retry");
+      expect(paused.invoiceIds).toEqual(first.invoiceIds);
+      expect(paused.attempt).not.toBe(first.attempt);
+      expect((await recover()).status).toBe(409);
+      expect((await dispatchResponse(paused.attempt)).status).toBe(503);
+      expect(issue).toHaveBeenCalledTimes(completedBeforeStop);
+
+      // Only the fake provider in this loopback rehearsal can complete the separate retry.
+      injectFault = false;
+      vi.stubEnv("EMISSIONS_ENABLED", "true");
+      const resumed = await dispatch(paused.attempt);
+      expect(resumed.invoiceIds).toEqual(first.invoiceIds);
+      await waitFor("explicit recovery completed the original selection", async () => (await status()).retryState === "done", 130_000);
+      expect(issue.mock.calls.map(([request]) => request.cbteNro)).toEqual(Array.from({ length: size }, (_, i) => i + 1));
+      console.info(`PostgreSQL recovery paused at ${completedBeforeStop}/${size}, then completed the original batch exactly once`);
       return;
     }
     const failed = await waitFor("Inngest terminal failure delivered to app", async () => {

@@ -91,6 +91,54 @@ it("resumes a partially completed 500-invoice Excel batch without issuing duplic
   }
 }, 120_000);
 
+it("keeps completed Excel rows when the network drops before the next number lookup", async () => {
+  const handle = await createTestDb();
+  try {
+    const { db } = handle;
+    const now = () => new Date("2026-11-03T15:00:00Z");
+    const gateway = new ArcaGatewayFake(undefined, now);
+    const head = gateway.ultimoAutorizado.bind(gateway);
+    const issue = vi.spyOn(gateway, "issueInvoice");
+    let offline = true;
+    vi.spyOn(gateway, "ultimoAutorizado").mockImplementation(async (...args) => {
+      if (offline && issue.mock.calls.length >= 2) throw new Error("Synthetic connection lost");
+      return head(...args);
+    });
+    const [client] = await db.insert(clients).values({
+      cuit: "20123456786", razonSocial: "Synthetic offline issuer", condicionIva: "exento", ptoVta: 1,
+    }).returning();
+    const rows = Array.from({ length: 6 }, (_, i) =>
+      ["offline-" + i, "2026-11-03", "Consumidor final", "", "", "Synthetic item", 1, 1, "100", "100", ""]);
+    const input: InvoiceImportInput = {
+      clientId: client!.id, bytes: generateInvoiceTemplate(rows), fileName: "offline.xlsx", environment: "homologacion",
+    };
+    const preview = await previewInvoiceImport(db, input);
+    const imported = await confirmInvoiceImport(db, { ...input, binding: preview.binding }, { gateway: () => gateway, clock: now });
+    const selection = { batchId: imported.receipt.batchId };
+    // Only the isolated in-memory provider receives this simulated configuration.
+    const env = { ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "true" };
+    const deps = { db, gateway, now, env };
+    const original = await createEmissionRequest(db, randomUUID(), selection, "homologacion", false, env);
+    const first = await executeEmissionRequest(deps, original.id, original.attempt);
+    expect(first.map(item => item.outcome)).toEqual(["emitted", "emitted", ...Array(4).fill("failed_transient")]);
+    expect(await getEmissionRequest(db, original.id)).toMatchObject({ retryState: "retry" });
+    expect(await db.select().from(comprobantes)).toHaveLength(2);
+    offline = false;
+    const paused = { ...env, EMISSIONS_ENABLED: "false" };
+    await expect(createEmissionRequest(db, original.id, selection, "homologacion", true, paused, original.attempt))
+      .rejects.toMatchObject({ code: "EMISSIONS_DISABLED" });
+    expect(issue).toHaveBeenCalledTimes(2);
+    const retry = await createEmissionRequest(db, original.id, selection, "homologacion", true, env, original.attempt);
+    expect(retry.invoiceIds).toEqual(original.invoiceIds);
+    const results = await executeEmissionRequest(deps, retry.id, retry.attempt);
+    expect(results.every(result => result.outcome === "emitted")).toBe(true);
+    await executeEmissionRequest(deps, retry.id, retry.attempt);
+    expect(issue.mock.calls.map(([req]) => req.cbteNro)).toEqual([1, 2, 3, 4, 5, 6]);
+  } finally {
+    await handle.close();
+  }
+}, 30_000);
+
 it("reconciles an authorization with a lost response before sending the rest of the Excel batch", async () => {
   const handle = await createTestDb();
   try {
