@@ -11,6 +11,9 @@ import { listReviewInvoices } from "@/lib/review/read-model";
 import { executeEmissionRequest, getEmissionRequest } from "@/lib/emission/request-emission";
 import { registerGatewayEnvironment } from "@/lib/emission/environment";
 const seams = vi.hoisted(() => ({ db: vi.fn<() => Db>(), session: vi.fn<() => Promise<void>>(), gateway: vi.fn(), send: vi.fn() }));
+const registry = vi.hoisted(() => ({ certificate: vi.fn(), lookup: vi.fn() }));
+vi.mock("@/lib/credentials/service", () => ({ getCredentialInfo: registry.certificate }));
+vi.mock("@/lib/padron/lookup", () => ({ createPadronLookup: () => registry.lookup }));
 vi.mock("@/lib/db/client", () => ({ getDb: seams.db }));
 vi.mock("@/lib/auth/session", async original => ({ ...await original<typeof import("@/lib/auth/session")>(), requireAccountantSession: seams.session }));
 vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: seams.gateway }));
@@ -42,11 +45,12 @@ const context = (id: string) => ({ params: Promise.resolve({ id }) });
 function workbook(prefix: string, count = 1) {
   return generateInvoiceTemplate(Array.from({ length: count }, (_, index) => [`${prefix}-${index}`, today(), "Consumidor final", "", "", `Real item ${index}`, index % 2 ? 2 : 1, "2", "50.00", "100.00", "", ...(index % 2 ? [today(), today(), today()] : ["", "", ""])]));
 }
-function upload(mode: string, bytes: Uint8Array, binding?: string, origin = "https://app.example.com", company = clientId, overrides?: unknown, selection?: unknown) {
+function upload(mode: string, bytes: Uint8Array, binding?: string, origin = "https://app.example.com", company = clientId, overrides?: unknown, selection?: unknown, expectedConditions?: unknown) {
   const form = new FormData();
   form.append("file", new Blob([Buffer.from(bytes)]), "synthetic.xlsx");
   if (binding) { form.append("binding", binding); form.append("confirmed", "true"); }
   if (overrides !== undefined) form.append("overrides", JSON.stringify(overrides));
+  if (expectedConditions) form.append("expectedConditions", JSON.stringify(expectedConditions));
   if (selection !== undefined) form.append("selection", JSON.stringify(selection));
   return new Request(`https://app.example.com/api/invoice-import/${mode}?clientId=${company}`, { method: "POST", headers: { host: "app.example.com", origin }, body: form });
 }
@@ -63,6 +67,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  registry.certificate.mockResolvedValue(null);
   seams.db.mockReturnValue(handle.db); seams.session.mockResolvedValue(undefined); seams.gateway.mockReturnValue(gateway); seams.send.mockResolvedValue(undefined);
   vi.stubEnv("ARCA_ENV", "homologacion"); vi.stubEnv("EMISSIONS_ENABLED", "true");
 });
@@ -76,6 +81,109 @@ it("authenticates scoped template downloads and sets private XLSX headers", asyn
   expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
   const missing = await template(new Request(`https://app.example.com/api/invoice-import/template?clientId=${randomUUID()}`));
   expect(missing.status).toBe(404);
+});
+it("streams progress, fills blanks, compares names and retries only unresolved recipients", async () => {
+  vi.stubEnv("EMISSIONS_ENABLED", "false");
+  const sale = (id: string, cuit: string, name: string, date = today()) =>
+    [id, date, "Identificado", name, cuit, "Item", 1, 1, "100", "100", ""];
+  const bytes = generateInvoiceTemplate([
+    sale("empty", "20123456786", ""),
+    sale("same", "20123456786", "pérez, ana"),
+    sale("different", "20123456786", "Otra empresa", "2020-01-01"),
+    sale("failed", "30710145764", "Test"),
+  ]);
+  const id = randomUUID();
+  async function run() {
+    const request = upload("preview", bytes);
+    request.headers.set("accept", "application/x-ndjson");
+    request.headers.set("X-Preview-Id", id);
+    const response = await preview(request);
+    expect(response.headers.get("content-type")).toBe("application/x-ndjson");
+    const events = (await response.text()).trim().split("\n").map(line => JSON.parse(line));
+    const result = events.pop().preview;
+    return { events, result };
+  }
+  registry.certificate.mockResolvedValue({ fingerprint: "synthetic" });
+  registry.lookup.mockResolvedValueOnce({ reason: "explicit_tax", condition: "ri", razonSocial: "Ana Perez" })
+    .mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce({ reason: "explicit_tax", condition: "exento", razonSocial: "Test" });
+  const first = await run();
+  expect(first.events.map(event => event.done)).toEqual([0, 1, 2]);
+  expect(first.result.filled).toEqual([3]);
+  expect(first.result.originalDrafts[0].recipientName).toBe("");
+  expect(first.result.rows[0].recipientName).toBe("Ana Perez");
+  expect(first.result.rows[2].recipientName).toBe("Otra empresa");
+  expect(first.result.registry[4].mismatch).toBe(false);
+  expect(first.result.registry[5].mismatch).toBe(true);
+  expect(first.result.registry[6].problem).toContain("tardó demasiado");
+  expect(first.result.dateIssues).toMatchObject([{ row: 5, field: "date" }]);
+  const retry = await run();
+  expect(retry.events).toEqual([{ done: 0, total: 1 }, { done: 1, total: 1 }]);
+  expect(retry.result.expectedConditions).toEqual({ "20123456786": "ri", "30710145764": "exento" });
+  expect(registry.lookup).toHaveBeenCalledTimes(3);
+  expect(issue).not.toHaveBeenCalled();
+});
+it("queries a repeated CUIT once across 500 rows and leaves ambiguous evidence for review", async () => {
+  vi.stubEnv("EMISSIONS_ENABLED", "false");
+  const bytes = generateInvoiceTemplate(Array.from({ length: 500 }, (_, index) =>
+    ["batch-" + index, today(), "Identificado", "Synthetic", "20123456786", "Item", 1, 1, "100", "100", ""]));
+  registry.certificate.mockResolvedValueOnce({ fingerprint: "synthetic" });
+  registry.lookup.mockResolvedValueOnce({ reason: "ambiguous_data", condition: "no-determinada" });
+  const result = await (await preview(upload("preview", bytes))).json();
+  expect(result.rows).toHaveLength(500);
+  expect(result.expectedConditions).toEqual({});
+  expect(registry.lookup).toHaveBeenCalledTimes(1);
+});
+it("checks distinct recipients per phase, approves stable rows and isolates missing or changed evidence", async () => {
+  vi.stubEnv("EMISSIONS_ENABLED", "false");
+  const [issuer] = await handle.db.insert(clients).values({ cuit: "30710145764", razonSocial: "Test RI", condicionIva: "ri", ptoVta: 1 }).returning();
+  const sale = (ref: string, cuit: string) => [ref, today(), "Identificado", "Synthetic", cuit, "Item", 1, 1, "121", "121", "21"];
+  const bytes = generateInvoiceTemplate([
+    sale("stable-1", "20123456786"), sale("stable-2", "20-12345678-6"),
+    sale("changed", "30710145764"), sale("failed", "20329642330"),
+  ]);
+  registry.certificate.mockResolvedValueOnce({ fingerprint: "synthetic" }).mockResolvedValueOnce({ fingerprint: "synthetic" });
+  let changed = false;
+  registry.lookup.mockImplementation(async (cuit: string) => {
+    if (cuit === "20329642330") throw new Error("timeout");
+    return { reason: "explicit_tax", condition: cuit === "30710145764" && !changed ? "exento" : "ri" };
+  });
+  const result = await (await preview(upload("preview", bytes, undefined, undefined, issuer!.id))).json();
+  expect(result.errors).toEqual([]);
+  expect(result.rows.map((row: { invoiceType: number | null }) => row.invoiceType)).toEqual([1, 1, 6, null]);
+  expect(registry.lookup).toHaveBeenCalledTimes(3);
+  const submit = (conditions: unknown) => confirm(upload("confirm", bytes, result.binding, undefined, issuer!.id, undefined, undefined, conditions));
+  expect((await submit({ ...result.expectedConditions, "20123456786": "exento" })).status).toBe(409);
+  changed = true;
+  const imported = await (await submit(result.expectedConditions)).json();
+  expect(imported).toMatchObject({ approvedCount: 2, reviewedCount: 2, hasReviewed: true });
+  const rows = await listReviewInvoices(handle.db, imported.receipt.batchId);
+  expect(rows.filter(row => row.invoiceStatus === "APPROVED").map(row => row.cuit)).toEqual(["20123456786", "20123456786"]);
+  expect(await (await submit(result.expectedConditions)).json()).toMatchObject({ repeated: true });
+  expect(registry.lookup).toHaveBeenCalledTimes(5);
+  expect(issue).not.toHaveBeenCalled();
+  expect(seams.send).not.toHaveBeenCalled();
+});
+it("routes identified Excel receipts without credentials to IVA verification before approval", async () => {
+  const bytes = generateInvoiceTemplate([
+    ["mixed-anonymous", today(), "Consumidor final", "", "", "Synthetic item", 1, 1, "100", "100", ""],
+    ["mixed-identified", today(), "Identificado", "Synthetic receiver", "20123456786", "Synthetic item", 1, 1, "100", "100", ""],
+  ]);
+  const { binding } = await (await preview(upload("preview", bytes))).json();
+  const lookup = vi.spyOn(gateway, "getIvaCondition");
+  const response = await confirm(upload("confirm", bytes, binding));
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result).toMatchObject({ approvedCount: 1, reviewedCount: 1, hasReviewed: true });
+  expect(result.reviewHref).toBe(`/review?batch=${result.receipt.batchId}&status=reviewed`);
+  expect(result.readyHref).toBe(`/review?batch=${result.receipt.batchId}&status=ready`);
+  const rows = await listReviewInvoices(handle.db, result.receipt.batchId);
+  expect(rows.find(row => row.recipientMode === "identified")).toMatchObject({ invoiceStatus: "REVIEWED" });
+  expect(rows.find(row => row.recipientMode === "consumer_final")).toMatchObject({ invoiceStatus: "APPROVED" });
+  expect(lookup).not.toHaveBeenCalled();
+  lookup.mockRestore();
+  expect(issue).not.toHaveBeenCalled();
+  expect(seams.send).not.toHaveBeenCalled();
 });
 it.each([preview, confirm])("rejects cross-origin and unauthenticated uploads without database access", async endpoint => {
   const bytes = workbook("auth");
@@ -271,19 +379,16 @@ it("bounds and validates raw selection multipart fields without approval or pers
   }
   expect(seams.gateway).not.toHaveBeenCalled(); expect(seams.send).not.toHaveBeenCalled(); expect(issue).not.toHaveBeenCalled();
 });
-it("redacts provider lookup errors and rolls back the complete public HTTP import", async () => {
-  const bytes = generateInvoiceTemplate([["http-rollback-first", today(), "Consumidor final", "", "", "Good first", 1, 1, "10", "10", ""], ["http-rollback-last", today(), "Identificado", "Synthetic receiver", "20123456786", "Failed last", 1, 1, "10", "10", ""]]);
+it("rolls back the public HTTP import if an identified row has an out-of-window date", async () => {
+  const bytes = generateInvoiceTemplate([["http-rollback-first", today(), "Consumidor final", "", "", "Good first", 1, 1, "10", "10", ""], ["http-rollback-last", "2020-01-01", "Identificado", "Synthetic receiver", "20123456786", "Failed last", 1, 1, "10", "10", ""]]);
   const parsed = await (await preview(upload("preview", bytes))).json();
   const before = await stored();
-  const lookup = vi.spyOn(gateway, "getIvaCondition").mockRejectedValueOnce(new Error("PRIVATE PROVIDER BODY"));
   const response = await confirm(upload("confirm", bytes, parsed.binding));
   expect(response.status).toBe(422);
   const result = await response.json();
   expect(result.errors).toMatchObject([{ row: 4, field: "approval" }]);
-  expect(JSON.stringify(result)).not.toContain("PRIVATE PROVIDER BODY");
   expect(await stored()).toEqual(before);
   expect(seams.send).not.toHaveBeenCalled(); expect(issue).not.toHaveBeenCalled();
-  lookup.mockRestore();
 });
 it("reports a missing migration visibly without exposing database diagnostics", async () => {
   seams.db.mockImplementationOnce(() => { throw Object.assign(new Error("Synthetic schema error"), { code: "42P01" }); });

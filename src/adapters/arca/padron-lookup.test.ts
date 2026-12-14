@@ -5,6 +5,7 @@ import { PADRON_HOMOLOGACION_URL, PADRON_PRODUCTION_URL } from "./constants";
 const cuit = "30710145764";
 const wrap = (body: string) => `<Envelope><Body><getPersona_v2Response><personaReturn>${body}</personaReturn></getPersona_v2Response></Body></Envelope>`;
 const general = `<datosGenerales><idPersona>${cuit}</idPersona><razonSocial>TEST SA</razonSocial></datosGenerales>`;
+const activeCuit = general.replace("</datosGenerales>", "<estadoClave>ACTIVO</estadoClave><tipoClave>CUIT</tipoClave></datosGenerales>");
 const tax = (id: string, state = "AC") => `<impuesto><idImpuesto>${id}</idImpuesto><estadoImpuesto>${state}</estadoImpuesto></impuesto>`;
 describe("strict read-only Padrón lookup", () => {
   it("uses the ARCA v4.1 documented Padrón endpoints", () => {
@@ -36,11 +37,12 @@ describe("strict read-only Padrón lookup", () => {
     const section = id === "20" ? "datosMonotributo" : "datosRegimenGeneral";
     expect(parsePadronLookup(wrap(`${general}<${section}>${tax(id)}</${section}>`), cuit)).toEqual({ status: "found", condition, razonSocial: "TEST SA", reason: "explicit_tax" });
   });
-  it.each(["33", "34", "10", "999"])('does not fabricate exempt/RI from tax %s or general block', id => {
-    expect(parsePadronLookup(wrap(`${general}<datosRegimenGeneral>${tax(id)}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada", reason: "no_supported_tax" });
+  it.each(["10", "999"])('does not fabricate exempt/RI from tax %s or general block', id => {
+    expect(parsePadronLookup(wrap(`${activeCuit}<datosRegimenGeneral>${tax(id)}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada", reason: "no_supported_tax" });
   });
   it("distinguishes no condition, inactive, unknown and mixed evidence", () => {
-    expect(parsePadronLookup(wrap(general), cuit)).toMatchObject({ status: "found", reason: "no_supported_tax" });
+    expect(parsePadronLookup(wrap(activeCuit), cuit)).toMatchObject({ status: "found", reason: "no_supported_tax" });
+    expect(parsePadronLookup(wrap(general), cuit)).toMatchObject({ status: "found", reason: "ambiguous_data" });
     expect(parsePadronLookup(wrap(`${general}<datosRegimenGeneral>${tax("30", "BA")}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada" });
     for (const taxes of [tax("30", "???"), tax("30", ""), tax("30") + tax("32"), tax("30") + tax("33"), "<impuesto>30</impuesto>"]) {
       expect(parsePadronLookup(wrap(`${general}<datosRegimenGeneral>${taxes}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada", reason: "ambiguous_data" });
@@ -51,6 +53,14 @@ describe("strict read-only Padrón lookup", () => {
     for (const field of ["<estadoClave>INACTIVO</estadoClave>", "<tipoClave>CUIL</tipoClave>"]) {
       expect(parsePadronLookup(wrap(general.replace("</datosGenerales>", `${field}</datosGenerales>`) + `<datosRegimenGeneral>${tax("30")}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada", reason: "ambiguous_data" });
     }
+  });
+  it("reports no registration for an active CUIL without IVA or Monotributo", () => {
+    const activeCuil = general.replace("</datosGenerales>", "<estadoClave>ACTIVO</estadoClave><tipoClave>CUIL</tipoClave></datosGenerales>");
+    expect(parsePadronLookup(wrap(activeCuil), cuit)).toMatchObject({ condition: "no-determinada", reason: "no_supported_tax" });
+    expect(parsePadronLookup(wrap(activeCuil + `<datosRegimenGeneral>${tax("32")}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada", reason: "ambiguous_data" });
+  });
+  it.each(["33", "34"])("keeps unsupported active IVA registration %s indeterminate", id => {
+    expect(parsePadronLookup(wrap(`${general}<datosRegimenGeneral>${tax(id)}</datosRegimenGeneral>`), cuit)).toMatchObject({ condition: "no-determinada", reason: "ambiguous_data" });
   });
   it("recognizes only the documented no-person error, never arbitrary provider messages", () => {
     expect(parsePadronLookup(wrap(`<errorConstancia><error>No existe persona con ese Id</error><idPersona>${cuit}</idPersona></errorConstancia>`), cuit)).toEqual({ status: "not_found", condition: "no-determinada", reason: "not_found" });

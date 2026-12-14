@@ -29,6 +29,7 @@ it("exposes every invalid source draft and atomically approves corrected preview
   expect(raw.drafts).toMatchObject([{ row: 3, date: "not a date", description: "" }]);
   const preview = await previewInvoiceImport(handle.db, input());
   expect(preview.errors).toEqual([]);
+  expect(preview.rows[0]?.invoiceType).toBe(11);
   const result = await confirmInvoiceImport(handle.db, { ...input(), binding: preview.binding }, { gateway: () => gateway, clock });
   expect(result.approvedCount).toBe(1);
   const [invoice] = await handle.db.select().from(invoices);
@@ -72,17 +73,15 @@ it("matches the original reupload after correction but conflicts on subsequent c
   await expect(confirmInvoiceImport(handle.db, { ...changed, binding: conflict.binding }, dependencies)).rejects.toMatchObject({ status: 409 });
   expect(await stored()).toEqual(saved);
 });
-it("rolls back every source, receipt, audit and invoice when the last fiscal date or receiver fails", async () => {
+it("rolls back every source, receipt, audit and invoice when the last fiscal date fails", async () => {
   const good = ["rollback-first", "2026-11-03", "Consumidor final", "", "", "Valid first", 1, 1, "10", "10", ""];
-  for (const last of [["rollback-date", "2020-01-01", "Consumidor final", "", "", "Old date", 1, 1, "10", "10", ""], ["rollback-iva", "2026-11-03", "Identificado", "Synthetic receiver", "20123456786", "Unresolved receiver", 1, 1, "10", "10", ""]]) {
+  for (const last of [["rollback-date", "2020-01-01", "Consumidor final", "", "", "Old date", 1, 1, "10", "10", ""], ["review-date", "2020-01-01", "Identificado", "Synthetic receiver", "20123456786", "Old identified sale", 1, 1, "10", "10", ""]]) {
     const request = { ...input(), bytes: generateInvoiceTemplate([good, last]), overrides: undefined };
     const preview = await previewInvoiceImport(handle.db, request);
     expect(preview.errors).toEqual([]);
     const before = await stored();
-    const lookup = vi.spyOn(gateway, "getIvaCondition").mockRejectedValueOnce(new Error("SECRET PROVIDER MESSAGE"));
     await expect(confirmInvoiceImport(handle.db, { ...request, binding: preview.binding }, dependencies)).rejects.toMatchObject({ status: 422, errors: [{ row: 4, field: "approval" }] });
     expect(await stored()).toEqual(before);
-    lookup.mockRestore();
   }
   expect(issue).not.toHaveBeenCalled();
 });
@@ -99,26 +98,34 @@ it("serializes identical and competing corrected confirmations without overwriti
   expect(sources).toHaveLength(1);
   expect(sources[0]?.data.description).toBe("Winner");
 });
-it("uses canonical issuer/POS validation and fails closed on unresolved IVA", async () => {
+it("validates the point of sale and stages identified Excel sales without contacting Padrón", async () => {
   const file = generateInvoiceTemplate([["canonical-fiscal", "2026-11-03", "Identificado", "Synthetic receiver", "20123456786", "Synthetic item", 1, 1, "121", "121", "21"]]);
   await handle.db.update(clients).set({ condicionIva: "ri" }).where(eq(clients.id, clientId));
   const request = { ...input(), bytes: file, overrides: undefined };
   const preview = await previewInvoiceImport(handle.db, request);
   expect(preview.errors).toEqual([]);
+  expect(preview.rows[0]?.invoiceType).toBeNull();
+  const anonymous = await previewInvoiceImport(handle.db, {
+    ...request,
+    overrides: { version: 1, rows: [{ row: 3, fields: { recipientMode: "consumer_final", recipientCuit: "" } }] },
+  });
+  expect(anonymous.rows[0]?.invoiceType).toBe(6);
   const before = await stored();
-  const lookup = vi.spyOn(gateway, "getIvaCondition").mockResolvedValueOnce("unresolved");
-  await expect(confirmInvoiceImport(handle.db, { ...request, binding: preview.binding }, dependencies)).rejects.toMatchObject({ status: 422 });
-  expect(await stored()).toEqual(before);
-  lookup.mockResolvedValue("ri");
   await handle.db.update(clients).set({ ptoVta: 0 }).where(eq(clients.id, clientId));
   const invalidConfig = await previewInvoiceImport(handle.db, request);
   await expect(confirmInvoiceImport(handle.db, { ...request, binding: invalidConfig.binding }, dependencies)).rejects.toMatchObject({ status: 422 });
   expect(await stored()).toEqual(before);
   await handle.db.update(clients).set({ ptoVta: 1 }).where(eq(clients.id, clientId));
   const valid = await previewInvoiceImport(handle.db, request);
-  const approved = await confirmInvoiceImport(handle.db, { ...request, binding: valid.binding }, dependencies);
-  expect(approved.approvedCount).toBe(1);
-  lookup.mockRestore();
+  const buildGateway = vi.fn(() => gateway);
+  const imported = await confirmInvoiceImport(handle.db, { ...request, binding: valid.binding }, { ...dependencies, gateway: buildGateway });
+  expect(imported).toMatchObject({ approvedCount: 0, reviewedCount: 1, hasReviewed: true });
+  const [source] = await handle.db.select().from(excelInvoiceRows).where(eq(excelInvoiceRows.receiptId, imported.receipt.id));
+  const [staged] = await handle.db.select().from(invoices).where(eq(invoices.excelRowId, source!.id));
+  expect(staged).toMatchObject({ status: "REVIEWED", approvalSnapshot: null, cbteTipo: null });
+  expect(await confirmInvoiceImport(handle.db, { ...request, binding: valid.binding }, { ...dependencies, gateway: buildGateway }))
+    .toMatchObject({ repeated: true, reviewedCount: 0, approvedCount: 0, hasReviewed: true });
+  expect(buildGateway).not.toHaveBeenCalled();
   await handle.db.update(clients).set({ condicionIva: "exento" }).where(eq(clients.id, clientId));
 });
 it("honors production admission and missing RI rate without any persisted work", async () => {

@@ -19,6 +19,18 @@ it("exposes all 13 independent inline fields including raw invalid and blank val
   expect(html).toContain('data-slot="button"');
   expect(html).not.toContain("unchangeable"); expect(html).not.toContain("Editar fila");
 });
+it("labels both fields visibly when the identified recipient is blank", () => {
+  const html = renderToStaticMarkup(createElement(RowValues, {
+    draft: { ...draft, recipientMode: "identified" },
+    errors: [],
+    busy: false,
+    readOnly: false,
+    onEditing: () => {},
+    onChange: () => {},
+  }));
+  expect(html).toMatch(/>Nombre o razón social<\/span><button[^>]+aria-label="Editar Nombre del destinatario de fila 3"/);
+  expect(html).toMatch(/>CUIT<\/span><button[^>]+aria-label="Editar CUIT del destinatario de fila 3"/);
+});
 it("renders existing invoice values without edit paths and disables all pending inputs", () => {
   const props = { draft, errors: [], busy: false, readOnly: true, onEditing: () => {}, onChange: () => {} };
   const html = renderToStaticMarkup(createElement(RowValues, props));

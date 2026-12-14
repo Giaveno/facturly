@@ -6,7 +6,7 @@ export default function FiscalProfileResult({ report }: { report: PadronLookupRe
   const category = report.fiscalProfile.monotributoCategory;
   const reasons = {
     explicit_tax: homologation ? "Se identificó una inscripción tributaria explícita y activa en la respuesta de prueba." : "Se identificó una inscripción tributaria explícita y activa en la respuesta del Padrón.",
-    no_supported_tax: "El Padrón devolvió datos de la persona, pero no evidencia suficiente para determinar una condición soportada. La ausencia de IVA no significa exención.",
+    no_supported_tax: null,
     ambiguous_data: "La respuesta contiene datos incompletos, desconocidos o contradictorios; no se asignó una condición fiscal.",
     not_found: homologation ? "El Padrón de homologación informó que no existe una persona para ese CUIT. Esto no indica que el CUIT no exista en producción." : "El Padrón de producción informó que no existe una persona para ese CUIT. No se asignaron valores fiscales.",
   };
@@ -15,8 +15,8 @@ export default function FiscalProfileResult({ report }: { report: PadronLookupRe
     <p>CUIT consultado: {report.cuit}. Entorno: {homologation ? "homologación" : "producción"}.</p>
     <p>Autenticación WSAA: correcta. Respuesta del Padrón: recibida.</p>
     {report.razonSocial ? <p>Nombre o razón social: {report.razonSocial}</p> : null}
-    <p>Condición frente al IVA: <strong>{({ ri: "Responsable inscripto", monotributista: "Monotributista", exento: "Exento", "no-determinada": "No determinada" })[report.condition]}</strong>.</p>
-    <p>{reasons[report.reason]}</p>
+    <p>Condición frente al IVA: <strong>{report.reason === "no_supported_tax" ? "Sin inscripción de IVA o Monotributo informada por ARCA" : ({ ri: "Responsable inscripto", monotributista: "Monotributista", exento: "IVA exento", "no-determinada": "No determinada" })[report.condition]}</strong>.</p>
+    {reasons[report.reason] && <p>{reasons[report.reason]}</p>}
     <p>Categoría actual de monotributo: {category ? <><strong>{category.category}</strong> — {category.description}. ID: {category.id}. Período: {category.period}.</> : "No disponible en la respuesta."}</p>
     <p>El período de la categoría corresponde a su estado inicial informado; no reconstruye el historial de categorías.</p>
     {report.fiscalProfile.activities.length ? <div><h3>Actividades económicas</h3><ul>{report.fiscalProfile.activities.map((activity, index) => <li key={`${activity.id}-${activity.period}-${index}`}>{activity.id}{activity.description ? ` — ${activity.description}` : ""}. Período: {activity.period}.</li>)}</ul></div> : <p>Actividades económicas: no disponibles en la respuesta.</p>}

@@ -208,6 +208,18 @@ describe("review workflow — invoice status machine (server-side)", () => {
     expect(approved.condicionIvaReceptorId).toBe(1); // ri (RG 5616)
   });
 
+  it("keeps the invoice reviewed when the confirmed recipient condition changes", async () => {
+    const rowId = await seedRow("CORRECTED", "30710145764");
+    const inv = await materializeInvoice(db, rowId);
+    await markInvoiceReviewed(db, inv.id);
+    const check = { expected: "monotributista" as const, lookup: async () => "exento" as const };
+    await expect(approveInvoice(db, gateway, inv.id, () => FIXED_DATE, undefined, "homologacion", check))
+      .rejects.toMatchObject({ publicMessage: "Cambió la condición de IVA del destinatario. Volvé a consultar antes de aprobar." });
+    expect((await loadInvoiceContext(db, inv.id)).invoice).toMatchObject({ status: "REVIEWED", approvalSnapshot: null });
+    const approved = await approveInvoice(db, gateway, inv.id, () => FIXED_DATE, undefined, "homologacion", { ...check, expected: "exento" });
+    expect(approved).toMatchObject({ status: "APPROVED", cbteTipo: 6, condicionIvaReceptorId: 4 });
+  });
+
   it("missing payer CUIT cannot be confirmed or approved", async () => {
     const rowId = await seedRow("CORRECTED", null);
     const inv = await materializeInvoice(db, rowId);

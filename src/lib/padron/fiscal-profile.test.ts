@@ -9,7 +9,7 @@ const activity = (id: string, period: string) => `<actividad><idActividad>${id}<
 describe("Constancia current fiscal profile", () => {
   it.each("ABCDEFGHIJK".split(""))("reads current category %s from official description, never from the numeric ID", letter => {
     const result = parseFiscalProfile(envelope(`<datosMonotributo>${category(`${letter} LOCACIONES DE SERVICIO`)}</datosMonotributo>`), target);
-    expect(result).toEqual({ status: "found", condition: "no-determinada", reason: "no_supported_tax", razonSocial: "TEST SA", fiscalProfile: { monotributoCategory: { category: letter, id: 11, description: `${letter} LOCACIONES DE SERVICIO`, period: "202408" }, activities: [] } });
+    expect(result).toEqual({ status: "found", condition: "no-determinada", reason: "ambiguous_data", razonSocial: "TEST SA", fiscalProfile: { monotributoCategory: { category: letter, id: 11, description: `${letter} LOCACIONES DE SERVICIO`, period: "202408" }, activities: [] } });
   });
   it("includes official monotributo activities and deduplicates all sources by ID and period without losing descriptions", () => {
     const xml = envelope(`<datosMonotributo>${activity("960990", "202402")}${activity("620100", "201904")}<actividadMonotributista><idActividad>631100</idActividad><periodo>202401</periodo></actividadMonotributista><impuesto><idImpuesto>20</idImpuesto><estadoImpuesto>AC</estadoImpuesto></impuesto></datosMonotributo><datosRegimenGeneral>${activity("620100", "201904").replace("Software", "Other description")}${activity("631100", "202401")}${activity("620100", "202501")}</datosRegimenGeneral>`);
