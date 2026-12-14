@@ -135,6 +135,7 @@ async function includeSource(source, entry) {
 }
 
 // Serialized into a CommonJS preload; it must not capture outer variables.
+/* eslint-disable @typescript-eslint/no-require-imports -- The generated preload runs synchronously as CommonJS. */
 function installGuard({ fallbackModules, swc, swcPackage, native }) {
   const { Module, createRequire, syncBuiltinESMExports } = require("node:module");
   const denyNetwork = () => { throw new Error("ISOLATED_BUILD_NETWORK_DENIED"); };
@@ -183,6 +184,7 @@ function installGuard({ fallbackModules, swc, swcPackage, native }) {
     assert.equal(typeof requireFromSwc(swcPackage).transformSync, "function");
   };
 }
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 async function assertPlainTree(location) {
   if (!(await plainEntry(location)).isDirectory()) return;
