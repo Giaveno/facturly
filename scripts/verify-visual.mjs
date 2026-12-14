@@ -7,8 +7,15 @@ import { createServer, transformWithEsbuild } from "vite";
 import { chromium, expect } from "@playwright/test";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+if (process.argv.includes("--help")) {
+  console.log("Usage: node scripts/verify-visual.mjs [--ui-only]\nDefault: run UI checks and the existing cross-feature suite.\n--ui-only: check Excel import and invoice presentation using synthetic APIs only.");
+  process.exit(0);
+}
 const output = await mkdtemp(path.join(tmpdir(), "facturly-select-visual-"));
 const scratch = await mkdtemp(path.join(tmpdir(), "facturly-select-vite-"));
+console.log(`Browser artifacts: ${output}`);
+console.log(`Temporary Vite cache: ${scratch}`);
+const fullSuite = !process.argv.includes("--ui-only");
 const fixtureId = (group, index) => `00000000-0000-4000-8000-${String(group * 1000 + index).padStart(12, "0")}`;
 const companies = [
   { id: fixtureId(1, 0), razonSocial: "Empresa de prueba visual", cuit: "30710145764", ptoVta: 3, condicionIva: "ri", delegationEnabled: true },
@@ -45,7 +52,8 @@ const mocks = new Map([
         <button type="submit">Submit fixture</button><button type="reset">Reset fixture</button>
       </form><output aria-label="changes">{changes}</output><output aria-label="submitted">{submitted}</output></main>;
     }`],
-  ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)};`],
+  ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)}; export const selectUploadBatch = async () => { throw new Error("Server batch mutations are forbidden in the visual fixture"); };`],
+  ["@/lib/invoice-import/http", 'export const isInvoiceImportSetupRequired = () => false;'],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
   ["@/lib/db/client", "export const getDb = () => ({});"],
   ["@/lib/clients/clients", `export const listClients = async () => ${JSON.stringify(companies)};`],
@@ -93,7 +101,9 @@ const server = await createServer({
     resolveId(id, importer) {
       const resolved = id.startsWith(".") && importer ? path.resolve(path.dirname(importer), id) : path.normalize(id);
       const exact = mocks.has(id) ? id : [...mocks.keys()].find(key => key.startsWith("@/") && resolved.replace(/\.tsx?$/, "") === path.join(root, "src", key.slice(2)));
-      return exact ? `\0visual:${exact}` : null;
+      if (exact) return `\0visual:${exact}`;
+      if (/\/(?:lib\/(?:db\/client|invoice-import\/(?:http|service))|adapters\/arca\/arca-gateway)/.test(resolved.replaceAll(String.fromCharCode(92), "/"))) throw new Error(`Unmocked server dependency is forbidden: ${id}`);
+      return null;
     },
     async load(id) {
       if (!id.startsWith("\0visual:")) return null;
@@ -125,25 +135,34 @@ let browser;
 try {
   await server.listen();
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(15000);
   const browserErrors = [];
   const externalRequests = [];
   const writes = [];
   let uploadResponse = 200;
   let lastUpload = "";
   const actionResponses = new Map();
+  const heldResponses = new Map();
+  function holdResponse(key) {
+    let release;
+    heldResponses.set(key, new Promise(resolve => { release = resolve; }));
+    return () => { heldResponses.delete(key); release(); };
+  }
   page.on("pageerror", error => { browserErrors.push(error.message); console.error(`Browser error: ${error.message}`); });
-  await page.route("**/*", async route => {
+  await context.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.hostname !== "127.0.0.1") {
+    if (url.origin !== "http://127.0.0.1:4179") {
       externalRequests.push(url.origin);
       return route.abort();
     }
     if (!url.pathname.startsWith("/api/")) return route.continue();
     if (request.method() !== "GET") writes.push({ path: url.pathname, method: request.method(), body: request.postData() });
     if (url.pathname === "/api/clients") return route.fulfill({ json: companies });
-    if (url.pathname === "/api/comprobantes") return route.fulfill({ json: [
+    if (url.pathname === "/api/comprobantes" && request.method() === "GET") return route.fulfill({ json: [
       { id: fixtureId(7,0), empresaId: companies[0].id, estado: "aprobado", cbteTipo: 1, cbteNro: 1842, cae: "12345678901234", caeVto: "20261030" },
       { id: fixtureId(7,1), empresaId: companies[0].id, estado: "incierto", errores: "Tiempo de espera agotado; verificar antes de emitir" },
     ] });
@@ -152,7 +171,9 @@ try {
       lastUpload = request.postDataBuffer()?.toString("utf8") ?? "";
       return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : uploadResponse === 503 ? { saved:true,batchId:batchFixtures[0].id,rows:[{id:"synthetic-only"}],error:"Upload was saved, but processing could not be fully scheduled." } : { error: "Error sintético de carga" } });
     }
-    const action=actionResponses.get(`${request.method()} ${url.pathname}`);
+    const actionKey = `${request.method()} ${url.pathname}`;
+    if (heldResponses.has(actionKey)) await heldResponses.get(actionKey);
+    const action=actionResponses.get(actionKey);
     if (action) {
       if (action.status === 200 && (url.pathname.startsWith("/api/invoices/") || url.pathname.endsWith("/retry") || request.method() === "DELETE")) {
         await page.evaluate(({pathname,method}) => {
@@ -171,6 +192,274 @@ try {
     await control.click();
     await page.getByRole("option", { name: label, exact: true }).click();
   }
+  const syntheticRow = { row: 3, externalReference: "DEMO-001", date: "2026-06-10", recipientMode: "consumer_final", description: "Asesoría mensual", concept: 2, quantity: 1, unitPriceCentavos: 8500000, totalCentavos: 8500000, serviceFrom: "2026-06-01", serviceTo: "2026-06-30", paymentDue: "2026-07-10", disposition: "new" };
+  const syntheticDraft = { row: 3, externalReference: "DEMO-001", date: "2026-06-10", recipientMode: "consumer_final", recipientName: "", recipientCuit: "", description: "Asesoría mensual", concept: "2", quantity: "1", unitPrice: "85000.00", total: "85000.00", taxRate: "", serviceFrom: "2026-06-01", serviceTo: "2026-06-30", paymentDue: "2026-07-10" };
+  const syntheticPreview = { binding: "synthetic-binding", rows: [syntheticRow], drafts: [syntheticDraft], originalDrafts: [syntheticDraft], overrides: { version: 1, rows: [] }, errors: [] };
+  actionResponses.set("GET /api/invoice-import/template", { status: 200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers: { "content-disposition": 'attachment; filename="synthetic-template.xlsx"' }, body: "synthetic template only" });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto("http://127.0.0.1:4179/invoice-import");
+    const previewButton = page.getByRole("form", { name: "Controles de importación" }).getByRole("button", { name: /Vista previa|Validar cambios|Procesando/ });
+    const file = page.getByLabel("Archivo de facturas", { exact: true });
+    const issuer = page.getByRole("combobox", { name: "Empresa emisora" });
+    await expect(previewButton).toBeDisabled();
+    await expect(file).toBeDisabled();
+    const toolbar = page.getByRole("form", { name: "Controles de importación" });
+    await expect(toolbar).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Todavía no hay filas para revisar" })).toBeVisible();
+    await expect(page.locator("main aside")).toHaveCount(0);
+    const rules = page.locator("details").filter({ has: page.locator("summary", { hasText: "Reglas de la plantilla" }) });
+    await expect(rules).not.toHaveAttribute("open", "");
+    await rules.locator("summary").click();
+    await expect(rules).toHaveAttribute("open", "");
+    await expect(rules).toContainText("Vencimiento de pago");
+    await rules.locator("summary").click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    await choose(issuer, "Empresa de demostración · CUIT 20123456786");
+    const template = page.getByRole("link", { name: "Descargar plantilla XLSX" });
+    await expect(template).toHaveAttribute("href", "/api/invoice-import/template?clientId=visual-issuer-one");
+    const download = page.waitForEvent("download");
+    await template.click();
+    assert.equal((await download).suggestedFilename(), "synthetic-template.xlsx");
+    const issuerBox = await issuer.boundingBox();
+    const fileBox = await file.boundingBox();
+    const previewBox = await previewButton.boundingBox();
+    assert.ok(issuerBox && fileBox && previewBox);
+    if (width === 1440) {
+      assert.ok(Math.abs(issuerBox.y - fileBox.y) < 4 && Math.abs(fileBox.y - previewBox.y) < 4, "Desktop controls must share a compact inline row");
+    } else {
+      assert.ok(issuerBox.y + issuerBox.height <= fileBox.y && fileBox.y + fileBox.height <= previewBox.y, "Mobile controls must stack");
+    }
+    await template.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(template).toBeFocused();
+    assert.equal(await template.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
+    await page.screenshot({ path: path.join(output, `import-empty-focus-${width}.png`), fullPage: true });
+    const upload = { name: "synthetic.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from("synthetic workbook, never parsed on server") };
+    await file.setInputFiles(upload);
+    const previewKey = "POST /api/invoice-import/preview";
+    const confirmKey = "POST /api/invoice-import/confirm";
+    const confirm = page.getByRole("region", { name: "Vista previa de facturas", exact: true }).getByRole("button", { name: /^(Confirmar y aprobar|Procesando…)$/ }).last();
+    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, errors: [{ row: 3, column: "Referencia", header: "Referencia", message: "Referencia duplicada sintética" }] } });
+    await expect(previewButton).toBeEnabled();
+    const releasePreview = holdResponse(previewKey);
+    await previewButton.click();
+    await expect(page.getByRole("button", { name: "Procesando…", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Procesando…", exact: true })).toHaveAttribute("aria-busy", "true");
+    await expect(issuer).toBeDisabled();
+    await expect(file).toBeDisabled();
+    await page.screenshot({ path: path.join(output, `import-loading-${width}.png`), fullPage: true });
+    releasePreview();
+    await expect(page.getByRole("alert")).toContainText("Referencia duplicada sintética");
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByLabel("Resumen de la vista previa")).toContainText("1 error(es)");
+    await page.screenshot({ path: path.join(output, `import-error-${width}.png`), fullPage: true });
+    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, rows: [{ ...syntheticRow, disposition: "conflict" }] } });
+    await previewButton.click();
+    await expect(page.getByRole("cell", { name: "Conflicto: referencia con otros datos" })).toBeVisible();
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByLabel("Resumen de la vista previa")).toContainText("1 conflicto(s)");
+    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, drafts: [syntheticDraft, { ...syntheticDraft, row: 4, externalReference: "DEMO-002" }], originalDrafts: [syntheticDraft, { ...syntheticDraft, row: 4, externalReference: "DEMO-002" }], rows: [syntheticRow, { ...syntheticRow, row: 4, externalReference: "DEMO-002", disposition: "matched" }] } });
+    await previewButton.click();
+    await expect(page.getByLabel("Resumen de la vista previa")).toHaveText("2 fila(s) en la vista previa · 1 nueva(s) para aprobar · 1 ya registrada(s), sin duplicar · 0 conflicto(s) · 0 error(es).Revisá los datos antes de confirmar.");
+    await expect(confirm).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Editar fila 4", exact: true })).toBeDisabled();
+    const invalidDraft = { ...syntheticDraft, row: 4, externalReference: "INVALID-ORIGINAL", description: "", total: "invalid" };
+    const invalidIssue = { row: 4, column: "J", field: "total", header: "Total", code: "INVALID_VALUE", message: "Total inválido sintético" };
+    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, drafts: [syntheticDraft, invalidDraft], originalDrafts: [syntheticDraft, invalidDraft], errors: [invalidIssue] } });
+    await previewButton.click();
+    await page.getByRole("button", { name: "Editar fila 4", exact: true }).click();
+    await expect(page.getByLabel("Total (pesos)", { exact: true })).toHaveValue("invalid");
+    await page.getByLabel("Total (pesos)", { exact: true }).fill("85000.00");
+    await page.getByLabel("Descripción", { exact: true }).fill("Corrección original inválida");
+    await expect(confirm).toBeDisabled();
+    await page.getByRole("button", { name: "Aplicar cambios", exact: true }).click();
+    await page.getByRole("button", { name: "Editar fila 3", exact: true }).click();
+    await page.getByLabel("Descripción", { exact: true }).fill("Cambio cancelado");
+    await page.getByRole("button", { name: "Cancelar edición", exact: true }).click();
+    await page.getByRole("button", { name: "Editar fila 3", exact: true }).click();
+    await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue(syntheticDraft.description);
+    await page.getByLabel("Descripción", { exact: true }).fill("Servicio corregido");
+    await page.getByLabel("Cantidad", { exact: true }).fill("");
+    await choose(page.getByRole("combobox", { name: "Modo de destinatario", exact: true }), "Identificado");
+    await page.getByLabel("Nombre del destinatario", { exact: true }).fill("Destinatario sintético");
+    await page.getByLabel("CUIT del destinatario", { exact: true }).fill("20123456786");
+    await choose(page.getByRole("combobox", { name: "Alícuota IVA", exact: true }), "21%");
+    await choose(page.getByRole("combobox", { name: "Concepto", exact: true }), "Productos");
+    await page.getByLabel("Servicio desde", { exact: true }).fill("");
+    await page.getByLabel("Servicio hasta", { exact: true }).fill("");
+    await page.getByLabel("Vencimiento de pago", { exact: true }).fill("");
+    await expect(page.getByLabel("Servicio desde", { exact: true })).toHaveCount(0);
+    await choose(page.getByRole("combobox", { name: "Concepto", exact: true }), "Servicios");
+    await page.getByLabel("Servicio desde", { exact: true }).fill("2026-06-01");
+    await page.getByLabel("Servicio hasta", { exact: true }).fill("2026-06-30");
+    await page.getByLabel("Vencimiento de pago", { exact: true }).fill("2026-07-10");
+    for (const input of await page.locator('section[aria-label="Editar fila 3"] input').all()) {
+      const box = await input.boundingBox(); assert.ok(box && box.height >= 44);
+    }
+    const description = page.getByLabel("Descripción", { exact: true });
+    await description.focus();
+    assert.equal(await description.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    await page.screenshot({ path: path.join(output, `import-editor-${width}.png`), fullPage: true });
+    await page.getByRole("button", { name: "Aplicar cambios", exact: true }).click();
+    await expect(confirm).toBeDisabled();
+    await expect(previewButton).toHaveText("Validar cambios");
+    const exactOverrides = { version: 1, rows: [
+      { row: 3, fields: { description: "Servicio corregido", quantity: "", recipientMode: "identified", recipientName: "Destinatario sintético", recipientCuit: "20123456786", taxRate: "21", concept: "2", serviceFrom: "2026-06-01", serviceTo: "2026-06-30", paymentDue: "2026-07-10" } },
+      { row: 4, fields: { total: "85000.00", description: "Corrección original inválida" } },
+    ] };
+    const correctedPreview = { ...syntheticPreview, originalDrafts: [syntheticDraft, invalidDraft], drafts: [syntheticDraft, invalidDraft], rows: [syntheticRow, { ...syntheticRow, row: 4, externalReference: "INVALID-ORIGINAL" }], overrides: exactOverrides };
+    actionResponses.set(previewKey, { status: 503, json: { error: "Fallo transitorio sintético" } });
+    await previewButton.click();
+    await expect(page.getByRole("status").first()).toContainText("Sus cambios se conservaron");
+    await expect(page.getByRole("cell", { name: "Servicio corregido", exact: true })).toBeVisible();
+    actionResponses.set(previewKey, { status: 200, json: correctedPreview });
+    const releaseEdited = holdResponse(previewKey);
+    await previewButton.click();
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Editar fila 3", exact: true })).toBeDisabled();
+    await expect(issuer).toBeDisabled(); await expect(file).toBeDisabled();
+    releaseEdited();
+    await expect(confirm).toBeEnabled();
+    function overrideBody(write) {
+      const match = write.body.match(/name="overrides"\r\n\r\n([^\r]+)/);
+      assert.ok(match); return JSON.parse(match[1]);
+    }
+    assert.deepEqual(overrideBody(writes.findLast(write => write.path === "/api/invoice-import/preview")), exactOverrides);
+    actionResponses.set(confirmKey, { status: 409, json: { error: "Revalidación requerida sintética" } });
+    await confirm.click();
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByRole("cell", { name: "Servicio corregido", exact: true })).toBeVisible();
+    assert.deepEqual(overrideBody(writes.findLast(write => write.path === "/api/invoice-import/confirm")), exactOverrides);
+    await previewButton.click();
+    await expect(confirm).toBeEnabled();
+    actionResponses.set(confirmKey, { status: 200, json: { approvedCount: 2, readyHref: "/review?batch=corrected&status=ready", repeated: false, receipt: { matchedCount: 0 } } });
+    const correctedBefore = writes.filter(write => write.path === "/api/invoice-import/confirm").length;
+    await confirm.click();
+    await expect(page.getByRole("status")).toContainText("2 factura(s) aprobada(s) para emitir");
+    assert.equal(writes.filter(write => write.path === "/api/invoice-import/confirm").length, correctedBefore + 1);
+    assert.deepEqual(overrideBody(writes.findLast(write => write.path === "/api/invoice-import/confirm")), exactOverrides);
+    actionResponses.set(previewKey, { status: 200, json: syntheticPreview });
+    await previewButton.click();
+    await expect(confirm).toBeEnabled();
+    await page.screenshot({ path: path.join(output, `import-preview-${width}.png`), fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    const region = page.getByRole("region", { name: "Vista previa completa; desplazamiento horizontal" });
+    assert.equal(await region.evaluate(element => element.scrollWidth > element.clientWidth), true);
+    await region.focus();
+    await region.press("ArrowRight");
+    await expect.poll(() => region.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+    for (const control of [previewButton, confirm, template]) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.height >= 44 && box.width >= 44, `Import target below 44px at ${width}px`);
+    }
+    await file.setInputFiles({ ...upload, name: "synthetic-changed.xlsx" });
+    await expect(confirm).toHaveCount(0);
+    await previewButton.click();
+    await expect(confirm).toBeEnabled();
+    await choose(issuer, "Otra empresa de demostración · CUIT 20123456786");
+    await expect(confirm).toHaveCount(0);
+    await expect(previewButton).toBeEnabled();
+    await previewButton.click();
+    await expect(confirm).toBeEnabled();
+    actionResponses.set(confirmKey, { status: 409, json: { error: "El archivo cambió. Genere una nueva vista previa." } });
+    await confirm.click();
+    await expect(page.getByRole("status").filter({ hasText: "El archivo cambió" })).toContainText("El archivo cambió");
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Editar fila 3", exact: true })).toBeEnabled();
+    await previewButton.click();
+    await expect(confirm).toBeEnabled();
+    actionResponses.set(confirmKey, { status: 200, json: { readyHref: "/review?batch=synthetic-import&status=ready", approvedCount: 1, repeated: false, receipt: { newCount: 1, matchedCount: 0 } } });
+    const before = writes.filter(write => write.path === "/api/invoice-import/confirm").length;
+    const releaseConfirm = holdResponse(confirmKey);
+    await confirm.click();
+    const confirmationLoading = page.getByRole("button", { name: "Procesando…", exact: true }).last();
+    await expect(confirmationLoading).toBeDisabled();
+    await expect(confirmationLoading).toHaveAttribute("aria-busy", "true");
+    await confirmationLoading.evaluate(element => element.click());
+    releaseConfirm();
+    await expect(page.getByRole("status")).toContainText("1 factura(s) aprobada(s) para emitir");
+    await expect(page.getByRole("link", { name: "Ver facturas pendientes de emisión" })).toHaveAttribute("href", "/review?batch=synthetic-import&status=ready");
+    assert.equal(writes.filter(write => write.path === "/api/invoice-import/confirm").length, before + 1);
+    const body = writes.findLast(write => write.path === "/api/invoice-import/confirm").body;
+    assert.ok(body.includes("synthetic-binding") && body.includes('name="confirmed"') && body.includes("true") && body.includes('filename="synthetic-changed.xlsx"'));
+    await page.screenshot({ path: path.join(output, `import-success-${width}.png`), fullPage: true });
+    await previewButton.click();
+    await expect(confirm).toBeEnabled();
+    actionResponses.set(confirmKey, { status: 200, json: { readyHref: "/review?batch=synthetic-import&status=ready", approvedCount: 0, repeated: true, receipt: { matchedCount: 1 } } });
+    await confirm.click();
+    await expect(page.getByRole("status")).toContainText("0 nuevas aprobaciones");
+    await expect(page.getByRole("status")).toContainText("0 factura(s) aprobada(s) para emitir");
+    await expect(page.getByRole("link", { name: "Ver facturas pendientes de emisión" })).toHaveAttribute("href", "/review?batch=synthetic-import&status=ready");
+    await page.goto("http://127.0.0.1:4179/invoices");
+    const pdf = page.getByRole("link", { name: "Descargar PDF", exact: true });
+    await expect(pdf).toHaveCount(1);
+    await expect(pdf).toHaveAttribute("href", `/api/comprobantes/${fixtureId(7,0)}/pdf?empresaId=${companies[0].id}`);
+    await expect(page.getByRole("link", { name: "Ver ticket original" })).toHaveAttribute("href", `/review?ticket=${reviewRows[3].rowId}`);
+    await expect(page.getByRole("link", { name: "Lote visual", exact: true })).toHaveAttribute("href", `/review?batch=${batchFixtures[0].id}`);
+    await expect(page.getByRole("button", { name: "Anular / Nota de crédito" })).toHaveCount(1);
+    const verify = page.getByRole("button", { name: "Verificar en ARCA", exact: true });
+    await expect(verify).toBeEnabled();
+    const approvedStatus = page.getByRole("cell", { name: "Aprobado", exact: true }).locator("span");
+    const statusBox = await approvedStatus.boundingBox();
+    assert.ok(statusBox && statusBox.height <= 32, `Approved status must not split into multiple lines at ${width}px`);
+    await page.screenshot({ path: path.join(output, `invoice-ready-${width}.png`), fullPage: true });
+    for (const control of [pdf, verify, page.getByRole("button", { name: "Anular / Nota de crédito" })]) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.height >= 44 && box.width >= 44);
+    }
+    actionResponses.set(`POST /api/comprobantes/${fixtureId(7,1)}/verify`, { status: 409, json: { error: "Verificación sintética sin cambios" } });
+    await verify.click();
+    await expect(page.getByRole("alert")).toContainText("Verificación sintética sin cambios");
+    await expect(verify).toBeEnabled();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    await pdf.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(pdf).toBeFocused();
+    assert.equal(await pdf.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
+    const actions = page.getByRole("region", { name: "Comprobantes de la empresa emisora" });
+    const wrapping = await actions.locator("tbody tr").first().locator("td").nth(5).evaluate(cell => {
+      const controls = [...cell.querySelectorAll("a")];
+      const container = cell.getBoundingClientRect();
+      return controls.every(control => { const rect = control.getBoundingClientRect(); return rect.left >= container.left && rect.right <= container.right; });
+    });
+    assert.equal(wrapping, true, `Documentation actions overflow their cell at ${width}px`);
+    if (width === 390) {
+      assert.equal(await actions.evaluate(element => element.scrollWidth > element.clientWidth), true);
+      await actions.focus();
+      await actions.press("ArrowRight");
+      await expect.poll(() => actions.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+    }
+    await page.screenshot({ path: path.join(output, `invoice-actions-${width}.png`), fullPage: true });
+    await page.goto("http://127.0.0.1:4179/invoice-actions");
+    const consult = page.getByRole("button", { name: "Consultar estado en ARCA (homologación)", exact: true });
+    await expect(consult.first()).toBeEnabled();
+    await expect(consult.last()).toBeDisabled();
+    await consult.first().focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(consult.first()).toBeFocused();
+    assert.equal(await consult.first().evaluate(element => getComputedStyle(element).outlineStyle), "solid");
+    const consultBox = await consult.first().boundingBox();
+    assert.ok(consultBox && consultBox.height >= 44 && consultBox.width >= 44);
+    actionResponses.set("POST /api/invoices/synthetic-eligible/consult", { status: 409, json: { code: "environment" } });
+    await consult.first().click();
+    await expect(page.getByRole("status").first()).toContainText("No se consultó ARCA");
+    await expect(consult.first()).toBeDisabled();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    await page.screenshot({ path: path.join(output, `invoice-reservations-${width}.png`), fullPage: true });
+    console.log(`PASS import compact inline toolbar/mobile stack, collapsed rules, actual disposition/error summaries, focus, fake download, errors/conflict, file/client invalidation, 409, bound single confirmation and pending issuance; invoice links, eligibility, fake verify and consultation ${width}px`);
+  }
+  assert.equal(writes.some(write => /credit-note|approve|emit$/.test(write.path)), false);
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(browserErrors, []);
+  console.log(`PASS task UI browser proof; screenshots: ${output}`);
+  if (!fullSuite) console.log("Focused UI checks only (--ui-only); existing cross-feature checks remain enabled by default.");
+  if (fullSuite) {
+  writes.length = 0;
   await page.goto("http://127.0.0.1:4179/select-check");
   const requiredCompany = page.getByRole("combobox", {name:"Required company"});
   await page.getByRole("button", {name:"Submit fixture"}).click();
@@ -525,6 +814,7 @@ try {
   console.log("PASS queue classification, fiscal locks, failed-action retention, save without approval, review/reject/approve advancement, deletion navigation and original-ticket link");
   console.log("PASS review draft retention, separate approval, readable deletion dialog, cancellation and zero live fiscal writes");
   console.log(`PASS isolated browser checks; screenshots: ${output}`);
+  }
 } finally {
   await browser?.close();
   await server.close();
