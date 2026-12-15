@@ -15,6 +15,7 @@ import { inspectCertificate, assertKeyMatchesCertificate } from "@/lib/credentia
 import { decryptPrivateKey, deriveAesKey } from "@/lib/db/credentials";
 import { DrizzleCredentialsRepository, type CredentialsRepository } from "@/lib/db/credentials-repository";
 import { clients } from "@/lib/db/schema";
+import { IssuerIdentityError, requireRepresentedIssuer } from "@/lib/emission/production-issuer";
 import { DrizzleTaCacheStore } from "@/lib/db/ta-cache-store";
 import type { Db } from "@/lib/db/types";
 
@@ -29,12 +30,13 @@ export interface PointsOfSaleReport {
 }
 export class PointsOfSaleError extends Error {
   readonly diagnostic?: QueryDiagnostic;
-  constructor(readonly code: "environment" | "not_found" | "credentials" | "changed" | "timeout" | "upstream" | "cooldown", diagnostic?: QueryDiagnostic) {
+  constructor(readonly code: "environment" | "not_found" | "credentials" | "issuer" | "changed" | "timeout" | "upstream" | "cooldown", diagnostic?: QueryDiagnostic) {
     super(code); this.diagnostic = safeQueryDiagnostic(diagnostic);
   }
 }
 interface Attempt { at: number; validUntil: number; promise: Promise<PointsOfSaleReport> }
 interface Options {
+  checkRepresentation: (client: PointOfSaleClient, holder: string | null) => Promise<void>;
   repository: CredentialsRepository;
   getClient: (id: string) => Promise<PointOfSaleClient | null>;
   store: TaCacheStore;
@@ -104,7 +106,7 @@ function soapFault(xml: string, stage: QueryStage, httpStatus: number, secrets: 
 }
 
 /** Fiscal read only; only the existing durable WSAA TA cache may be written. */
-export function createPointsOfSaleChecker({ repository, getClient, store, env, fetchFn = fetch, attempts = new Map(), logger }: Options) {
+export function createPointsOfSaleChecker({ repository, getClient, checkRepresentation, store, env, fetchFn = fetch, attempts = new Map(), logger }: Options) {
   return async (clientId: string, fingerprint: string): Promise<PointsOfSaleReport> => {
     let environment: ArcaEnvironment;
     try { environment = resolveArcaEnvironment(env); }
@@ -130,6 +132,7 @@ export function createPointsOfSaleChecker({ repository, getClient, store, env, f
           keyPem = decryptPrivateKey(stored.encryptedKey, deriveAesKey(env.AES_KEY ?? ""));
           assertKeyMatchesCertificate(stored.certPem, keyPem);
         } catch (error) { throw error instanceof PointsOfSaleError ? error : new PointsOfSaleError("credentials"); }
+        if (environment === "production") await checkRepresentation(client, cert.cuit);
         const snapshot = hash(client);
         const identity = hash(stored);
         const key = hash([environment, wsaaUrl, wsfeUrl, identity, snapshot]);
@@ -218,6 +221,15 @@ const sharedAttempts = new Map<string, Attempt>();
 export function checkClientPointsOfSale(db: Db, env: Record<string, string | undefined>, clientId: string, fingerprint: string) {
   return createPointsOfSaleChecker({
     repository: new DrizzleCredentialsRepository(db), store: new DrizzleTaCacheStore(db), env, attempts: sharedAttempts,
+    async checkRepresentation(client, holder) {
+      try {
+        const current = await requireRepresentedIssuer(db, holder, { clientId: client.id });
+        if (current.issuerCuit !== client.cuit || current.ptoVta !== client.ptoVta) throw new PointsOfSaleError("changed");
+      } catch (error) {
+        if (error instanceof IssuerIdentityError) throw new PointsOfSaleError("issuer");
+        throw error;
+      }
+    },
     getClient: async id => {
       const [client] = await db.select({ id: clients.id, cuit: clients.cuit, ptoVta: clients.ptoVta, razonSocial: clients.razonSocial, condicionIva: clients.condicionIva }).from(clients).where(eq(clients.id, id));
       return client ?? null;

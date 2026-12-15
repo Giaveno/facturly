@@ -26,7 +26,9 @@ import {
   credentialsProvider,
 } from "@/lib/db/credentials-repository";
 import { DrizzleTaCacheStore } from "@/lib/db/ta-cache-store";
-import { resolveArcaEnvironment } from "./environment";
+import { registerGatewayEnvironment, resolveArcaEnvironment } from "./environment";
+import { requireRepresentedIssuer } from "./production-issuer";
+import { inspectCertificate } from "@/lib/credentials/pem";
 import { readEmissionsEnabled } from "@/adapters/arca/emissions";
 import {
   createConsoleLogger,
@@ -57,7 +59,7 @@ export function buildArcaGateway(
   const logger = createConsoleLogger();
   const metrics = createInMemoryMetrics();
 
-  return createArcaGatewayProd({
+  const config = {
     credentials: credentialsProvider(
       new DrizzleCredentialsRepository(db),
       aesKey,
@@ -72,5 +74,29 @@ export function buildArcaGateway(
     env,
     logger,
     metrics,
-  });
+  };
+  const gateway = createArcaGatewayProd(config);
+  if (arcaEnv !== "production") return gateway;
+
+  // Bind the check to the exact credentials used to obtain the WSFE ticket.
+  // Historical reconciliation must remain possible after a change of issuer.
+  function forIssuer(cuit: string, ptoVta: number) {
+    return createArcaGatewayProd({
+      ...config,
+      credentials: async () => {
+        const credentials = await config.credentials();
+        const holder = inspectCertificate(credentials.certPem).cuit;
+        await requireRepresentedIssuer(db, holder, { cuit, ptoVta });
+        return credentials;
+      },
+    });
+  }
+  const delegated: ArcaGateway = {
+    getIvaCondition: gateway.getIvaCondition.bind(gateway),
+    consultInvoice: gateway.consultInvoice?.bind(gateway),
+    ultimoAutorizado: (cuit, pos, type) => forIssuer(cuit, pos).ultimoAutorizado(cuit, pos, type),
+    issueInvoice: (req, before, sent) => forIssuer(req.cuit, req.ptoVta).issueInvoice(req, before, sent),
+  };
+  registerGatewayEnvironment(delegated, arcaEnv);
+  return delegated;
 }

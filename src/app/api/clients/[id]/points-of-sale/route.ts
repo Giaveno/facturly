@@ -31,6 +31,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (isUnauthorizedError(err)) return error(401, "Authentication required");
     if (err instanceof PointsOfSaleError) {
       switch (err.code) {
+        case "issuer": return error(409, "Revisá el titular del certificado y la delegación de la empresa representada.", err);
         case "not_found": return error(404, "El cliente ya no existe.", err);
         case "credentials": return error(409, "No hay credenciales utilizables. Revise el certificado y la clave guardados.", err);
         case "changed": return error(409, "El cliente o las credenciales cambiaron. Actualice la página antes de consultar.", err);

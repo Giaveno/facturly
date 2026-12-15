@@ -9,6 +9,8 @@ import { getDb } from "@/lib/db/client";
 import { clients } from "@/lib/db/schema";
 import { isUuid } from "@/lib/uuid";
 import { resolveArcaEnvironment } from "@/lib/emission/environment";
+import { IssuerIdentityError, requireRepresentedIssuer } from "@/lib/emission/production-issuer";
+import { getCredentialInfo } from "@/lib/credentials/service";
 import { confirmInvoiceImport, previewInvoiceImport, InvoiceImportError } from "./service";
 import { generateInvoiceTemplate } from "./template";
 import { MAX_OVERRIDE_BYTES, MAX_SELECTION_BYTES } from "./contract";
@@ -18,6 +20,7 @@ import { InvoiceStateError } from "@/lib/review/workflow";
 
 export const importJson = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 export function importFailure(error: unknown): Response {
+  if (error instanceof IssuerIdentityError) return importJson({ error: error.message }, 409);
   if (isForbiddenOriginError(error)) return importJson({ error: "Solicitud de otro origen rechazada." }, 403);
   if (isUnauthorizedError(error)) return importJson({ error: "Se requiere autenticación." }, 401);
   if (error instanceof InvoiceImportError) return importJson({ error: error.message, ...(error.errors ? { errors: error.errors } : {}) }, error.status);
@@ -126,6 +129,10 @@ export async function invoiceImportHttp(req: Request, mode: "template" | "previe
       try { selection = JSON.parse(selected); } catch { throw new InvoiceSelectionError(); }
     }
     const input = { clientId, bytes: new Uint8Array(await file.arrayBuffer()), fileName: file.name, environment: resolveArcaEnvironment(process.env), overrides, selection };
+    if (input.environment === "production") {
+      const certificate = await getCredentialInfo(db);
+      await requireRepresentedIssuer(db, certificate?.cuit ?? null, { clientId });
+    }
     if (rehearsal) {
       if (readEmissionsEnabled() || input.environment !== "production")
         return importJson({ error: "El ensayo requiere Producción con la facturación desactivada." }, 409);

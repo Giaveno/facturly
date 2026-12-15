@@ -22,7 +22,7 @@ function setup(env: Record<string, string | undefined> = { ARCA_ENV: "homologaci
   const entries = new Map<string, TaCacheEntry>([[`${WSAA_HOMOLOGACION_URL}:${fingerprint}:wsfe`, { token: "SECRET_TOKEN", sign: "SECRET_SIGN", expiresAt: Date.now() + 3600000, issuedAt: Date.now() }]]);
   const store = { get: vi.fn(async (key: string) => entries.get(key) ?? null), put: vi.fn(async (key: string, entry: TaCacheEntry) => { entries.set(key, entry); }), delete: vi.fn(async (key: string) => { entries.delete(key); }) };
   const fetchFn = vi.fn<typeof fetch>(async () => new Response(xml));
-  const check = createPointsOfSaleChecker({ repository, getClient, store, env, fetchFn });
+  const check = createPointsOfSaleChecker({ repository, getClient, store, env, fetchFn, checkRepresentation: async () => {} });
   return { check, repository, getClient, fetchFn, store, entries, fingerprint, env, setClient: (next: typeof client) => { client = next; }, edit: (patch: Partial<NonNullable<typeof client>>) => { client = { ...client!, ...patch }; }, replace: (next: typeof stored) => { stored = next; } };
 }
 describe("stored client homologation point-of-sale query", () => {

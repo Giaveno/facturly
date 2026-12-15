@@ -105,7 +105,7 @@ export interface ClientWithDelegation {
   razonSocial: string;
   ptoVta: number;
   condicionIva: string;
-  /** True when any `wsfe` delegation row for the client is enabled. */
+  /** True when the enabled delegation still matches this company's CUIT. */
   delegationEnabled: boolean;
 }
 
@@ -113,9 +113,9 @@ export interface ClientWithDelegation {
 export async function listClients(db: Db): Promise<ClientWithDelegation[]> {
   const rows = await db.select().from(clients).orderBy(clients.razonSocial);
   const allDelegations = await db.select().from(delegations);
-  const enabledByClient = new Set<string>();
+  const enabledByClient = new Map<string, string>();
   for (const d of allDelegations) {
-    if (d.enabled) enabledByClient.add(d.clientId);
+    if (d.enabled) enabledByClient.set(d.clientId, d.cuit);
   }
   return rows.map((c) => ({
     id: c.id,
@@ -123,7 +123,7 @@ export async function listClients(db: Db): Promise<ClientWithDelegation[]> {
     razonSocial: c.razonSocial,
     ptoVta: c.ptoVta,
     condicionIva: c.condicionIva,
-    delegationEnabled: enabledByClient.has(c.id),
+    delegationEnabled: enabledByClient.get(c.id) === c.cuit,
   }));
 }
 
@@ -211,7 +211,7 @@ export async function setDelegationEnabled(
     .values({ clientId, cuit: client.cuit, enabled })
     .onConflictDoUpdate({
       target: delegations.clientId,
-      set: { enabled },
+      set: enabled ? { enabled, cuit: client.cuit } : { enabled },
     });
 
   return { clientId, enabled };

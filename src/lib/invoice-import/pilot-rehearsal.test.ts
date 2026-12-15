@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PilotCheck } from "@/app/(app)/invoice-import/pilot-check";
 import { fiscalDate } from "@/domain/fiscal-date";
-import { clients, comprobantes, emissionRequests, invoiceImportReceipts, invoices } from "@/lib/db/schema";
+import { clients, comprobantes, delegations, emissionRequests, invoiceImportReceipts, invoices } from "@/lib/db/schema";
 import { createTestDb } from "@/test-support/test-db";
 import { POST as preview } from "@/app/api/invoice-import/preview/route";
 import { POST as confirm } from "@/app/api/invoice-import/confirm/route";
@@ -14,7 +14,7 @@ const seams = vi.hoisted(() => ({ db: vi.fn(), lookup: vi.fn(), gateway: vi.fn()
 vi.mock("@/lib/db/client", () => ({ getDb: seams.db }));
 vi.mock("@/lib/auth/session", () => ({ requireAccountantSession: async () => {}, isUnauthorizedError: () => false }));
 vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: seams.gateway }));
-vi.mock("@/lib/credentials/service", () => ({ getCredentialInfo: async () => ({ fingerprint: "fixture" }) }));
+vi.mock("@/lib/credentials/service", () => ({ getCredentialInfo: async () => ({ fingerprint: "fixture", cuit: "30717336905" }) }));
 vi.mock("@/lib/padron/lookup", () => ({ createPadronLookup: () => seams.lookup }));
 
 let handle: Awaited<ReturnType<typeof createTestDb>>;
@@ -30,6 +30,7 @@ beforeAll(async () => {
   ]).returning();
   ri = issuers[0]!.id;
   mono = issuers[1]!.id;
+  await handle.db.insert(delegations).values(issuers.map(({ id, cuit }) => ({ clientId: id, cuit })));
 });
 afterAll(async () => { vi.unstubAllEnvs(); await handle?.close(); });
 
