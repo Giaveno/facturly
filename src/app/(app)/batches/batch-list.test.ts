@@ -80,6 +80,8 @@ describe("batch list", () => {
     expect(cards).toHaveLength(2);
     expect(cards[0]).toContain("Descargar facturas ZIP");
     expect(cards[1]).not.toContain("Descargar facturas ZIP");
+    expect(cards[0]).toContain("Excel del lote");
+    expect(cards[1]).not.toContain("Excel del lote");
   });
 
   it("keeps all fiscal counts available in the on-demand states dialog", () => {

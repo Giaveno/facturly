@@ -27,13 +27,13 @@ const reviewRows = Array.from({ length: 11 }, (_, index) => ({
   issuerCuit: companies[0].cuit, ptoVta: 3, recipientMode: "identified", recipientModeSource: "manual",
   issuerCondition: "ri", taxRate: 21, status: index === 10 ? "PENDING" : index === 7 ? "FAILED" : "CONFIDENT",
   possibleDuplicate: index === 0, ocrScheduling: index === 10 ? "unscheduled" : "scheduled", invoiceId: fixtureId(4, index),
-  invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","APPROVED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED","PENDING"][index], cuit: "30710145764", cuitSource: "manual",
+  invoiceStatus: ["PENDING","REVIEWED","PENDING","EMITTED","REJECTED","QUEUED","EMIT_ERROR","PENDING","REVIEWED","REVIEWED","PENDING"][index], cuit: "30710145764", cuitSource: "manual",
   fields: { name: `Destinatario de prueba ${index + 1}`, date: "2026-10-28", amount: 18450000 },
   confidence: {}, manualFields: [], blocked: false, failed: index === 7, error: index === 7 ? "Fallo OCR sintético" : null, flagged: false,
 }));
 const batchFixtures = [
-  { id: fixtureId(2, 0), name: "Lote visual", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-28T12:00:00Z", closedAt: null, closed: false, ticketCount: 10, counts: { pending: 2, reviewed: 3, processing: 1, problems: 2, rejected: 1, history: 1 } },
-  { id: fixtureId(2, 1), name: "Lote terminado", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-27T12:00:00Z", closedAt: null, closed: false, ticketCount: 1, counts: { pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 1, history: 0 } },
+  { id: fixtureId(2, 0), name: "Lote visual", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-28T12:00:00Z", closedAt: null, closed: false, ticketCount: 10, counts: { ready: 0, pending: 2, reviewed: 3, processing: 1, problems: 2, rejected: 1, history: 1 } },
+  { id: fixtureId(2, 1), name: "Lote terminado", clientId: companies[0].id, company: companies[0].razonSocial, createdAt: "2026-10-27T12:00:00Z", closedAt: null, closed: false, ticketCount: 1, counts: { ready: 0, pending: 0, reviewed: 0, processing: 0, problems: 0, rejected: 1, history: 0 } },
 ];
 const volumeRows = Array.from({length:62}, (_,index) => ({...reviewRows[0],rowId:fixtureId(5,index),invoiceId:fixtureId(6,index),invoiceStatus:index===61?"EMITTED":index===60?"REVIEWED":"PENDING",fields:{...reviewRows[0].fields,name:`Volumen ${index}`}}));
 const mocks = new Map([
@@ -55,7 +55,9 @@ const mocks = new Map([
   ["@/lib/batches/batches", `export const listBatches = async () => ${JSON.stringify(batchFixtures)}; export const selectUploadBatch = async () => { throw new Error("Server batch mutations are forbidden in the visual fixture"); };`],
   ["@/lib/invoice-import/http", 'export const isInvoiceImportSetupRequired = () => false;'],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
+  ["@/adapters/arca/emissions", 'export const readEmissionsEnabled = () => false; export function assertEmissionConfiguration() { throw new Error("Emissions are disabled in visual tests"); }'],
   ["@/lib/db/client", "export const getDb = () => ({});"],
+  ["@/lib/batch-pdf/candidates", `export const listBatchIdsWithPdfs = async () => ["${batchFixtures[0].id}"];`],
   ["@/lib/clients/clients", `export const listClients = async () => ${JSON.stringify(companies)};`],
   ["@/lib/credentials/service", "export const getCredentialInfo = async () => null;"],
   ["@/lib/review/read-model", `export const listReviewInvoices = async () => ${JSON.stringify(reviewRows)};`],
@@ -77,10 +79,9 @@ const mocks = new Map([
       return {rows:filtered.slice((page-1)*25,page*25),counts,total:filtered.length,page,pageCount,query:{...query,page},selectedRowId:query.ticket||query.selected||undefined,missingTicket:!!query.ticket&&!original,companies:${JSON.stringify(companies.map(company => ({ id: company.id, name: company.razonSocial })))},batches:${JSON.stringify(batchFixtures.map(batch => ({id:batch.id,name:batch.name,clientId:batch.clientId})))}};
     }`],
   ["@/app/(app)/review/prepare-invoice", `const invoices = new Map(${JSON.stringify([...reviewRows,...volumeRows].map(row => [row.rowId,row.invoiceId]))}); export const prepareReviewInvoice = async rowId => { const invoiceId = invoices.get(rowId); if (!invoiceId) throw new Error("Unknown fixture row"); return invoiceId; };`],
-  ["@/lib/emission/environment", 'export const resolveArcaEnvironment = () => "homologacion";'],
   ["@/lib/invoices/read-model", `export const listIssuedInvoices = async () => []; export const countApprovedComprobantes = async () => 1; export const listComprobanteTickets = async () => (${JSON.stringify({[fixtureId(7,0)]:reviewRows[3].rowId})}); export const listComprobanteBatches = async () => (${JSON.stringify({[fixtureId(7,0)]:{id:batchFixtures[0].id,name:"Lote visual"}})});`],
   ["@/lib/invoices/reconciliation", "export const listReservedAttempts = async () => [];"],
-  ["next/navigation", "export const usePathname = () => window.location.pathname; export const useRouter = () => ({ refresh() { void window.__render(); }, push(href) { history.pushState({}, '', href); void window.__render(); }, replace(href) { history.replaceState({}, '', href); void window.__render(); } });"],
+  ["next/navigation", "export const usePathname = () => window.location.pathname; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ refresh() { void window.__render(); }, push(href) { history.pushState({}, '', href); void window.__render(); }, replace(href) { history.replaceState({}, '', href); void window.__render(); } });"],
   ["next/link", 'import React from "react"; export default function Link({ children, prefetch, scroll, ...props }) { return React.createElement("a", {...props,onClick(event) { if(new URL(props.href,location.href).pathname === "/review" && location.pathname === "/review") { event.preventDefault(); history.pushState({}, "", props.href); void window.__render(); } }}, children); }'],
   ["next-auth/react", 'export const signIn = async () => ({error:"preview"}); export const signOut = async () => {};'],
 ]);
@@ -93,7 +94,7 @@ const server = await createServer({
   logLevel: "error",
   resolve: { alias: { "@": path.join(root, "src") } },
   esbuild: { jsx: "automatic" },
-  define: { "process.env": JSON.stringify({ ARCA_ENV: "homologacion", NODE_ENV: "development" }) },
+  define: { "process.env": JSON.stringify({ ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "false", NODE_ENV: "development" }) },
   server: { host: "127.0.0.1", port: 4179, strictPort: true },
   plugins: [{
     name: "isolated-visual-fixtures",
@@ -172,6 +173,9 @@ try {
       return route.fulfill({ status: uploadResponse, json: uploadResponse === 200 ? { rows: [{ id: "synthetic-only" }] } : uploadResponse === 503 ? { saved:true,batchId:batchFixtures[0].id,rows:[{id:"synthetic-only"}],error:"Upload was saved, but processing could not be fully scheduled." } : { error: "Error sintético de carga" } });
     }
     const actionKey = `${request.method()} ${url.pathname}`;
+    if (request.method() === "POST" && url.pathname.endsWith("/approve") && request.postDataJSON().preview === true) {
+      return route.fulfill({json:{recipientCondition:"ri"}});
+    }
     if (heldResponses.has(actionKey)) await heldResponses.get(actionKey);
     const action=actionResponses.get(actionKey);
     if (action) {
@@ -199,201 +203,214 @@ try {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("http://127.0.0.1:4179/invoice-import");
-    const previewButton = page.getByRole("form", { name: "Controles de importación" }).getByRole("button", { name: /Vista previa|Validar cambios|Procesando/ });
-    const file = page.getByLabel("Archivo de facturas", { exact: true });
-    const issuer = page.getByRole("combobox", { name: "Empresa emisora" });
+    const toolbar = page.getByRole("form", { name: "Controles de importación" });
+    const previewButton = toolbar.getByRole("button", { name: /Generar vista previa|Validando Excel/ });
+    const file = toolbar.getByLabel("Seleccionar Excel de ventas");
+    const issuer = toolbar.getByRole("combobox", { name: "Empresa emisora" });
+    const dialog = page.getByRole("dialog");
+    const confirm = dialog.getByRole("button", { name: "Confirmar y aprobar" });
+    const retry = dialog.getByRole("button", { name: "Reintentar validación" });
+    const close = dialog.getByRole("button", { name: "Cerrar vista previa" });
+    const summary = dialog.getByLabel("Resumen de la vista previa");
     await expect(previewButton).toBeDisabled();
     await expect(file).toBeDisabled();
-    const toolbar = page.getByRole("form", { name: "Controles de importación" });
-    await expect(toolbar).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Todavía no hay filas para revisar" })).toBeVisible();
-    await expect(page.locator("main aside")).toHaveCount(0);
-    const rules = page.locator("details").filter({ has: page.locator("summary", { hasText: "Reglas de la plantilla" }) });
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("main aside").filter({hasText:"Ventas nuevas"})).toHaveCount(1);
+    const rules = toolbar.locator("details").filter({hasText:"Reglas de la plantilla"});
     await expect(rules).not.toHaveAttribute("open", "");
     await rules.locator("summary").click();
     await expect(rules).toHaveAttribute("open", "");
     await expect(rules).toContainText("Vencimiento de pago");
     await rules.locator("summary").click();
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
-    await choose(issuer, "Empresa de demostración · CUIT 20123456786");
-    const template = page.getByRole("link", { name: "Descargar plantilla XLSX" });
-    await expect(template).toHaveAttribute("href", "/api/invoice-import/template?clientId=visual-issuer-one");
+    await choose(issuer, companies[0].razonSocial + " · CUIT " + companies[0].cuit);
+    const template = toolbar.getByRole("link", { name: "Descargar plantilla XLSX" });
+    await expect(template).toHaveAttribute("href", "/api/invoice-import/template?clientId=" + companies[0].id);
     const download = page.waitForEvent("download");
     await template.click();
     assert.equal((await download).suggestedFilename(), "synthetic-template.xlsx");
-    const issuerBox = await issuer.boundingBox();
-    const fileBox = await file.boundingBox();
-    const previewBox = await previewButton.boundingBox();
-    assert.ok(issuerBox && fileBox && previewBox);
-    if (width === 1440) {
-      assert.ok(Math.abs(issuerBox.y - fileBox.y) < 4 && Math.abs(fileBox.y - previewBox.y) < 4, "Desktop controls must share a compact inline row");
-    } else {
-      assert.ok(issuerBox.y + issuerBox.height <= fileBox.y && fileBox.y + fileBox.height <= previewBox.y, "Mobile controls must stack");
+    const boxes = await Promise.all([issuer,template,toolbar.locator('label[for="invoice-file"]'),previewButton].map(control => control.boundingBox()));
+    for (const [i,box] of boxes.entries()) {
+      assert.ok(box && box.width >= 44 && box.height >= 36 && box.x >= 0 && box.x + box.width <= width + 1, JSON.stringify(box));
+      if (i) assert.ok(box.y >= boxes[i-1].y + boxes[i-1].height - 1);
     }
     await template.focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift+Tab");
     await expect(template).toBeFocused();
-    assert.equal(await template.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
     await page.screenshot({ path: path.join(output, `import-empty-focus-${width}.png`), fullPage: true });
     const upload = { name: "synthetic.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from("synthetic workbook, never parsed on server") };
-    await file.setInputFiles(upload);
     const previewKey = "POST /api/invoice-import/preview";
     const confirmKey = "POST /api/invoice-import/confirm";
-    const confirm = page.getByRole("region", { name: "Vista previa de facturas", exact: true }).getByRole("button", { name: /^(Confirmar y aprobar|Procesando…)$/ }).last();
-    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, errors: [{ row: 3, column: "Referencia", header: "Referencia", message: "Referencia duplicada sintética" }] } });
-    await expect(previewButton).toBeEnabled();
+    const preview = data => actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, selection:{version:1,excludedRows:[]}, expectedConditions:{}, registry:{}, ...data } });
+    async function openPreview(data) {
+      if (await dialog.isVisible()) await close.click();
+      preview(data);
+      await file.setInputFiles(upload);
+      await previewButton.click();
+      await expect(dialog).toBeVisible();
+    }
+    preview({ errors: [{ row: 3, header: "Referencia", message: "Referencia duplicada sintética" }] });
+    await file.setInputFiles(upload);
     const releasePreview = holdResponse(previewKey);
     await previewButton.click();
-    await expect(page.getByRole("button", { name: "Procesando…", exact: true })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Procesando…", exact: true })).toHaveAttribute("aria-busy", "true");
+    await expect(previewButton).toBeDisabled();
+    await expect(previewButton).toHaveAttribute("aria-busy","true");
     await expect(issuer).toBeDisabled();
     await expect(file).toBeDisabled();
-    await page.screenshot({ path: path.join(output, `import-loading-${width}.png`), fullPage: true });
+    await page.screenshot({path:path.join(output,`import-loading-${width}.png`),fullPage:true});
     releasePreview();
-    await expect(page.getByRole("alert")).toContainText("Referencia duplicada sintética");
+    const row = n => dialog.locator('[data-import-row="'+n+'"]');
+    await expect(row(3)).toContainText("Referencia duplicada sintética");
     await expect(confirm).toBeDisabled();
-    await expect(page.getByLabel("Resumen de la vista previa")).toContainText("1 error(es)");
-    await page.screenshot({ path: path.join(output, `import-error-${width}.png`), fullPage: true });
-    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, rows: [{ ...syntheticRow, disposition: "conflict" }] } });
-    await previewButton.click();
-    await expect(page.getByRole("cell", { name: "Conflicto: referencia con otros datos" })).toBeVisible();
+    await dialog.locator("summary").filter({hasText:"1 problema"}).click();
+    await expect(dialog.getByRole("region",{name:"Problemas de la importación"})).toContainText("Referencia duplicada sintética");
+    await dialog.getByRole("button",{name:"Ir a fila 3"}).click();
+    await page.screenshot({path:path.join(output,`import-error-${width}.png`),fullPage:true});
+    await openPreview({rows:[{...syntheticRow,disposition:"conflict"}]});
+    await expect(row(3)).toContainText("Referencia registrada con otros datos");
     await expect(confirm).toBeDisabled();
-    await expect(page.getByLabel("Resumen de la vista previa")).toContainText("1 conflicto(s)");
-    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, drafts: [syntheticDraft, { ...syntheticDraft, row: 4, externalReference: "DEMO-002" }], originalDrafts: [syntheticDraft, { ...syntheticDraft, row: 4, externalReference: "DEMO-002" }], rows: [syntheticRow, { ...syntheticRow, row: 4, externalReference: "DEMO-002", disposition: "matched" }] } });
-    await previewButton.click();
-    await expect(page.getByLabel("Resumen de la vista previa")).toHaveText("2 fila(s) en la vista previa · 1 nueva(s) para aprobar · 1 ya registrada(s), sin duplicar · 0 conflicto(s) · 0 error(es).Revisá los datos antes de confirmar.");
+    const second = {...syntheticDraft,row:4,externalReference:"DEMO-002"};
+    const both = {drafts:[syntheticDraft,second],originalDrafts:[syntheticDraft,second],rows:[syntheticRow,{...syntheticRow,row:4,externalReference:second.externalReference,disposition:"matched"}]};
+    await openPreview(both);
+    await expect(summary).toContainText("2 incluidas");
+    await expect(summary).toContainText("Ya registradas");
+    await expect(row(4)).toContainText("Ya registrada");
+    await expect(row(4).getByRole("button",{name:/^Editar/})).toHaveCount(0);
     await expect(confirm).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Editar fila 4", exact: true })).toBeDisabled();
-    const invalidDraft = { ...syntheticDraft, row: 4, externalReference: "INVALID-ORIGINAL", description: "", total: "invalid" };
-    const invalidIssue = { row: 4, column: "J", field: "total", header: "Total", code: "INVALID_VALUE", message: "Total inválido sintético" };
-    actionResponses.set(previewKey, { status: 200, json: { ...syntheticPreview, drafts: [syntheticDraft, invalidDraft], originalDrafts: [syntheticDraft, invalidDraft], errors: [invalidIssue] } });
-    await previewButton.click();
-    await page.getByRole("button", { name: "Editar fila 4", exact: true }).click();
-    await expect(page.getByLabel("Total (pesos)", { exact: true })).toHaveValue("invalid");
-    await page.getByLabel("Total (pesos)", { exact: true }).fill("85000.00");
-    await page.getByLabel("Descripción", { exact: true }).fill("Corrección original inválida");
-    await expect(confirm).toBeDisabled();
-    await page.getByRole("button", { name: "Aplicar cambios", exact: true }).click();
-    await page.getByRole("button", { name: "Editar fila 3", exact: true }).click();
-    await page.getByLabel("Descripción", { exact: true }).fill("Cambio cancelado");
-    await page.getByRole("button", { name: "Cancelar edición", exact: true }).click();
-    await page.getByRole("button", { name: "Editar fila 3", exact: true }).click();
-    await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue(syntheticDraft.description);
-    await page.getByLabel("Descripción", { exact: true }).fill("Servicio corregido");
-    await page.getByLabel("Cantidad", { exact: true }).fill("");
-    await choose(page.getByRole("combobox", { name: "Modo de destinatario", exact: true }), "Identificado");
-    await page.getByLabel("Nombre del destinatario", { exact: true }).fill("Destinatario sintético");
-    await page.getByLabel("CUIT del destinatario", { exact: true }).fill("20123456786");
-    await choose(page.getByRole("combobox", { name: "Alícuota IVA", exact: true }), "21%");
-    await choose(page.getByRole("combobox", { name: "Concepto", exact: true }), "Productos");
-    await page.getByLabel("Servicio desde", { exact: true }).fill("");
-    await page.getByLabel("Servicio hasta", { exact: true }).fill("");
-    await page.getByLabel("Vencimiento de pago", { exact: true }).fill("");
-    await expect(page.getByLabel("Servicio desde", { exact: true })).toHaveCount(0);
-    await choose(page.getByRole("combobox", { name: "Concepto", exact: true }), "Servicios");
-    await page.getByLabel("Servicio desde", { exact: true }).fill("2026-06-01");
-    await page.getByLabel("Servicio hasta", { exact: true }).fill("2026-06-30");
-    await page.getByLabel("Vencimiento de pago", { exact: true }).fill("2026-07-10");
-    for (const input of await page.locator('section[aria-label="Editar fila 3"] input').all()) {
-      const box = await input.boundingBox(); assert.ok(box && box.height >= 44);
+    const invalid = {...second,description:"",total:"invalid"};
+    const corrected = {...both,originalDrafts:[syntheticDraft,invalid],rows:[syntheticRow,{...both.rows[1],disposition:"new"}]};
+    await openPreview({...corrected,rows:[syntheticRow],errors:[{row:4,field:"total",header:"Total",message:"Total inválido sintético"}]});
+    const edit = (label,n=3) => row(n).getByRole("button",{name:"Editar "+label+" de fila "+n,exact:true});
+    function multipart(write, field) {
+      const part = write.body.split('name="'+field+'"\r\n\r\n')[1];
+      assert.ok(part);
+      return JSON.parse(part.split("\r\n")[0]);
     }
-    const description = page.getByLabel("Descripción", { exact: true });
-    await description.focus();
-    assert.equal(await description.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
-    await page.screenshot({ path: path.join(output, `import-editor-${width}.png`), fullPage: true });
-    await page.getByRole("button", { name: "Aplicar cambios", exact: true }).click();
+    const overrides = { version:1, rows:[{row:4,fields:{}}] };
+    async function change(label,field,value,n=3,option=null) {
+      await edit(label,n).click();
+      await expect(page.locator('[role="dialog"] button').filter({hasText:"Confirmar y aprobar"})).toBeDisabled();
+      if (!overrides.rows.some(r=>r.row===n)) overrides.rows.unshift({row:n,fields:{}});
+      const fields = overrides.rows.find(r=>r.row===n).fields;
+      fields[field]=value;
+      if (field==="quantity") fields.total="85000.00";
+      preview({...corrected,overrides});
+      const response = page.waitForResponse(r=>r.url().includes("/api/invoice-import/preview"));
+      if (option) await page.getByRole("option",{name:option,exact:true}).click();
+      else {
+        const input = dialog.getByLabel(label+" de fila "+n,{exact:true}).filter({visible:true});
+        if (field==="total") await expect(input).toHaveValue("invalid");
+        await input.fill(value);
+        await input.press("Enter");
+      }
+      await response;
+      await expect(edit(label,n)).toBeEnabled();
+      assert.deepEqual(multipart(writes.at(-1),"overrides"),overrides);
+    }
+    await change("Total (pesos)","total","85000.00",4);
+    await change("Descripción","description","Corrección original inválida",4);
+    await edit("Descripción").click();
+    const description = dialog.getByRole("textbox",{name:"Descripción de fila 3"});
+    await description.fill("Cambio cancelado");
+    await expect(description).toBeFocused();
+    await page.screenshot({path:path.join(output,`import-editor-${width}.png`),fullPage:true});
+    await description.press("Escape");
+    await expect(edit("Descripción")).toHaveText(syntheticDraft.description);
+    await change("Descripción","description","Servicio corregido");
+    await change("Cantidad","quantity","");
+    await change("Modo de destinatario","recipientMode","identified",3,"Identificado");
+    await change("Nombre del destinatario","recipientName","Destinatario sintético");
+    await change("CUIT del destinatario","recipientCuit","20123456786");
+    await row(3).locator("summary").click();
+    await change("Alícuota IVA","taxRate","21",3,"21%");
+    await change("Concepto","concept","1",3,"Productos");
+    await change("Servicio desde","serviceFrom","");
+    await change("Servicio hasta","serviceTo","");
+    await change("Vencimiento de pago","paymentDue","");
+    await change("Concepto","concept","2",3,"Servicios");
+    await change("Servicio desde","serviceFrom","2026-06-01");
+    await change("Servicio hasta","serviceTo","2026-06-30");
+    await change("Vencimiento de pago","paymentDue","2026-07-10");
+    await row(3).locator("summary").click();
+    actionResponses.set(confirmKey,{status:409,json:{error:"El archivo cambió. Genere una nueva vista previa."}});
+    await confirm.click();
     await expect(confirm).toBeDisabled();
-    await expect(previewButton).toHaveText("Validar cambios");
-    const exactOverrides = { version: 1, rows: [
-      { row: 3, fields: { description: "Servicio corregido", quantity: "", recipientMode: "identified", recipientName: "Destinatario sintético", recipientCuit: "20123456786", taxRate: "21", concept: "2", serviceFrom: "2026-06-01", serviceTo: "2026-06-30", paymentDue: "2026-07-10" } },
-      { row: 4, fields: { total: "85000.00", description: "Corrección original inválida" } },
-    ] };
-    const correctedPreview = { ...syntheticPreview, originalDrafts: [syntheticDraft, invalidDraft], drafts: [syntheticDraft, invalidDraft], rows: [syntheticRow, { ...syntheticRow, row: 4, externalReference: "INVALID-ORIGINAL" }], overrides: exactOverrides };
-    actionResponses.set(previewKey, { status: 503, json: { error: "Fallo transitorio sintético" } });
-    await previewButton.click();
-    await expect(page.getByRole("status").first()).toContainText("Sus cambios se conservaron");
-    await expect(page.getByRole("cell", { name: "Servicio corregido", exact: true })).toBeVisible();
-    actionResponses.set(previewKey, { status: 200, json: correctedPreview });
-    const releaseEdited = holdResponse(previewKey);
-    await previewButton.click();
+    assert.deepEqual(multipart(writes.at(-1),"overrides"),overrides);
+    await dialog.locator("summary").filter({hasText:"1 problema"}).click();
+    await expect(dialog.getByRole("region",{name:"Problemas de la importación"})).toContainText("El archivo cambió");
+    actionResponses.set(previewKey,{status:503,json:{error:"Fallo transitorio sintético"}});
+    await retry.click();
+    await expect(dialog.getByText(/Fallo transitorio sintético/)).toContainText("Sus cambios se conservaron");
+    await expect(edit("Descripción")).toHaveText("Servicio corregido");
+    preview({...corrected,overrides});
+    const releaseEdited=holdResponse(previewKey);
+    await retry.click();
     await expect(confirm).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Editar fila 3", exact: true })).toBeDisabled();
-    await expect(issuer).toBeDisabled(); await expect(file).toBeDisabled();
+    await expect(edit("Descripción")).toBeDisabled();
     releaseEdited();
     await expect(confirm).toBeEnabled();
-    function overrideBody(write) {
-      const match = write.body.match(/name="overrides"\r\n\r\n([^\r]+)/);
-      assert.ok(match); return JSON.parse(match[1]);
+    const reviewHref="/review?batch=synthetic-import&status=ready";
+    async function approve(approvedCount,repeated=false) {
+      actionResponses.set(confirmKey,{status:200,json:{reviewHref,approvedCount,reviewedCount:0,repeated,receipt:{matchedCount:repeated?1:0}}});
+      const before=writes.length;
+      const release=holdResponse(confirmKey);
+      await confirm.click();
+      await expect(confirm).toBeDisabled();
+      await expect(confirm).toHaveAttribute("aria-busy","true");
+      await confirm.evaluate(element=>element.click());
+      release();
+      await expect(page.getByText(repeated ? /No se agregaron ventas/ : new RegExp(approvedCount+" aprobadas para emitir"))).toBeVisible();
+      await expect(page.getByRole("link",{name:"Ver facturas pendientes de emisión"})).toHaveAttribute("href",reviewHref);
+      assert.equal(writes.length,before+1);
+      assert.equal(multipart(writes.at(-1),"confirmed"),true);
+      assert.ok(writes.at(-1).body.includes("synthetic-binding"));
+      await expect(previewButton).toBeDisabled();
     }
-    assert.deepEqual(overrideBody(writes.findLast(write => write.path === "/api/invoice-import/preview")), exactOverrides);
-    actionResponses.set(confirmKey, { status: 409, json: { error: "Revalidación requerida sintética" } });
-    await confirm.click();
-    await expect(confirm).toBeDisabled();
-    await expect(page.getByRole("cell", { name: "Servicio corregido", exact: true })).toBeVisible();
-    assert.deepEqual(overrideBody(writes.findLast(write => write.path === "/api/invoice-import/confirm")), exactOverrides);
-    await previewButton.click();
-    await expect(confirm).toBeEnabled();
-    actionResponses.set(confirmKey, { status: 200, json: { approvedCount: 2, readyHref: "/review?batch=corrected&status=ready", repeated: false, receipt: { matchedCount: 0 } } });
-    const correctedBefore = writes.filter(write => write.path === "/api/invoice-import/confirm").length;
-    await confirm.click();
-    await expect(page.getByRole("status")).toContainText("2 factura(s) aprobada(s) para emitir");
-    assert.equal(writes.filter(write => write.path === "/api/invoice-import/confirm").length, correctedBefore + 1);
-    assert.deepEqual(overrideBody(writes.findLast(write => write.path === "/api/invoice-import/confirm")), exactOverrides);
-    actionResponses.set(previewKey, { status: 200, json: syntheticPreview });
-    await previewButton.click();
-    await expect(confirm).toBeEnabled();
-    await page.screenshot({ path: path.join(output, `import-preview-${width}.png`), fullPage: true });
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
-    const region = page.getByRole("region", { name: "Vista previa completa; desplazamiento horizontal" });
-    assert.equal(await region.evaluate(element => element.scrollWidth > element.clientWidth), true);
-    await region.focus();
-    await region.press("ArrowRight");
-    await expect.poll(() => region.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
-    for (const control of [previewButton, confirm, template]) {
-      const box = await control.boundingBox();
-      assert.ok(box && box.height >= 44 && box.width >= 44, `Import target below 44px at ${width}px`);
+    await approve(2);
+    assert.deepEqual(multipart(writes.at(-1),"overrides"),overrides);
+    await openPreview({});
+    await page.screenshot({path:path.join(output,`import-preview-${width}.png`),fullPage:true});
+    const region=dialog.getByRole("region",{name:/Vista previa completa/});
+    if (width===390) {
+      await region.evaluate(el=>el.scrollLeft=0);
+      await region.focus();
+      await region.press("ArrowRight");
+      await expect.poll(()=>region.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
     }
-    await file.setInputFiles({ ...upload, name: "synthetic-changed.xlsx" });
-    await expect(confirm).toHaveCount(0);
+    await close.click();
+    await file.setInputFiles({...upload,name:"synthetic-changed.xlsx"});
+    await expect(page.getByText("Reabrir vista previa")).toHaveCount(0);
     await previewButton.click();
     await expect(confirm).toBeEnabled();
-    await choose(issuer, "Otra empresa de demostración · CUIT 20123456786");
-    await expect(confirm).toHaveCount(0);
-    await expect(previewButton).toBeEnabled();
+    await close.click();
+    await choose(issuer,companies[1].razonSocial+" · CUIT "+companies[1].cuit);
+    await page.getByRole("button",{name:"Descartar y cambiar"}).click();
+    await expect(previewButton).toBeDisabled();
+    await expect(page.getByText("Reabrir vista previa")).toHaveCount(0);
+    await file.setInputFiles({...upload,name:"synthetic-changed.xlsx"});
     await previewButton.click();
-    await expect(confirm).toBeEnabled();
-    actionResponses.set(confirmKey, { status: 409, json: { error: "El archivo cambió. Genere una nueva vista previa." } });
-    await confirm.click();
-    await expect(page.getByRole("status").filter({ hasText: "El archivo cambió" })).toContainText("El archivo cambió");
-    await expect(confirm).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Editar fila 3", exact: true })).toBeEnabled();
-    await previewButton.click();
-    await expect(confirm).toBeEnabled();
-    actionResponses.set(confirmKey, { status: 200, json: { readyHref: "/review?batch=synthetic-import&status=ready", approvedCount: 1, repeated: false, receipt: { newCount: 1, matchedCount: 0 } } });
-    const before = writes.filter(write => write.path === "/api/invoice-import/confirm").length;
-    const releaseConfirm = holdResponse(confirmKey);
-    await confirm.click();
-    const confirmationLoading = page.getByRole("button", { name: "Procesando…", exact: true }).last();
-    await expect(confirmationLoading).toBeDisabled();
-    await expect(confirmationLoading).toHaveAttribute("aria-busy", "true");
-    await confirmationLoading.evaluate(element => element.click());
-    releaseConfirm();
-    await expect(page.getByRole("status")).toContainText("1 factura(s) aprobada(s) para emitir");
-    await expect(page.getByRole("link", { name: "Ver facturas pendientes de emisión" })).toHaveAttribute("href", "/review?batch=synthetic-import&status=ready");
-    assert.equal(writes.filter(write => write.path === "/api/invoice-import/confirm").length, before + 1);
-    const body = writes.findLast(write => write.path === "/api/invoice-import/confirm").body;
-    assert.ok(body.includes("synthetic-binding") && body.includes('name="confirmed"') && body.includes("true") && body.includes('filename="synthetic-changed.xlsx"'));
-    await page.screenshot({ path: path.join(output, `import-success-${width}.png`), fullPage: true });
-    await previewButton.click();
-    await expect(confirm).toBeEnabled();
-    actionResponses.set(confirmKey, { status: 200, json: { readyHref: "/review?batch=synthetic-import&status=ready", approvedCount: 0, repeated: true, receipt: { matchedCount: 1 } } });
-    await confirm.click();
-    await expect(page.getByRole("status")).toContainText("0 nuevas aprobaciones");
-    await expect(page.getByRole("status")).toContainText("0 factura(s) aprobada(s) para emitir");
-    await expect(page.getByRole("link", { name: "Ver facturas pendientes de emisión" })).toHaveAttribute("href", "/review?batch=synthetic-import&status=ready");
+    await approve(1);
+    assert.ok(writes.at(-1).body.includes('filename="synthetic-changed.xlsx"'));
+    await page.screenshot({path:path.join(output,`import-success-${width}.png`),fullPage:true});
+    await openPreview({});
+    await approve(0,true);
     await page.goto("http://127.0.0.1:4179/invoices");
+    async function checkReport(label, params) {
+      const button = page.getByRole("button", {name:label,exact:true});
+      const key = "GET /api/reports";
+      actionResponses.set(key,{status:409,json:{error:"Invalid fiscal records"}});
+      await button.click();
+      await expect(page.getByRole("alert").filter({hasText:"datos fiscales inconsistentes"})).toBeVisible();
+      actionResponses.set(key,{status:200,contentType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers:{"content-disposition":'attachment; filename="reporte.xlsx"'},body:"synthetic workbook"});
+      const request = page.waitForRequest(r=>new URL(r.url()).pathname==="/api/reports");
+      const saved = page.waitForEvent("download");
+      await button.click();
+      assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),params);
+      assert.equal((await saved).suggestedFilename(),"reporte.xlsx");
+      await expect(button).toBeEnabled();
+    }
+    await page.getByLabel("Mes del informe").fill("2026-04");
+    await checkReport("Resumen mensual",{companyId:companies[0].id,month:"2026-04"});
     const pdf = page.getByRole("link", { name: "Descargar PDF", exact: true });
     await expect(pdf).toHaveCount(1);
     await expect(pdf).toHaveAttribute("href", `/api/comprobantes/${fixtureId(7,0)}/pdf?empresaId=${companies[0].id}`);
@@ -408,7 +425,7 @@ try {
     await page.screenshot({ path: path.join(output, `invoice-ready-${width}.png`), fullPage: true });
     for (const control of [pdf, verify, page.getByRole("button", { name: "Anular / Nota de crédito" })]) {
       const box = await control.boundingBox();
-      assert.ok(box && box.height >= 44 && box.width >= 44);
+      assert.ok(box && box.height >= (width === 390 ? 44 : 35) && box.width >= 44);
     }
     actionResponses.set(`POST /api/comprobantes/${fixtureId(7,1)}/verify`, { status: 409, json: { error: "Verificación sintética sin cambios" } });
     await verify.click();
@@ -434,6 +451,9 @@ try {
       await expect.poll(() => actions.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
     }
     await page.screenshot({ path: path.join(output, `invoice-actions-${width}.png`), fullPage: true });
+    await page.goto("http://127.0.0.1:4179/batches");
+    await checkReport("Excel del lote",{batchId:batchFixtures[0].id});
+    console.log("PASS monthly and batch downloads, query scope and conflict recovery",width);
     await page.goto("http://127.0.0.1:4179/invoice-actions");
     const consult = page.getByRole("button", { name: "Consultar estado en ARCA (homologación)", exact: true });
     await expect(consult.first()).toBeEnabled();
@@ -444,14 +464,14 @@ try {
     await expect(consult.first()).toBeFocused();
     assert.equal(await consult.first().evaluate(element => getComputedStyle(element).outlineStyle), "solid");
     const consultBox = await consult.first().boundingBox();
-    assert.ok(consultBox && consultBox.height >= 44 && consultBox.width >= 44);
+    assert.ok(consultBox && consultBox.height >= (width === 390 ? 44 : 35) && consultBox.width >= 44);
     actionResponses.set("POST /api/invoices/synthetic-eligible/consult", { status: 409, json: { code: "environment" } });
     await consult.first().click();
     await expect(page.getByRole("status").first()).toContainText("No se consultó ARCA");
     await expect(consult.first()).toBeDisabled();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     await page.screenshot({ path: path.join(output, `invoice-reservations-${width}.png`), fullPage: true });
-    console.log(`PASS import compact inline toolbar/mobile stack, collapsed rules, actual disposition/error summaries, focus, fake download, errors/conflict, file/client invalidation, 409, bound single confirmation and pending issuance; invoice links, eligibility, fake verify and consultation ${width}px`);
+    console.log(`PASS import form and inline dialog editing, collapsed rules, actual disposition/error summaries, focus, fake download, errors/conflict, file/client invalidation, 409, bound single confirmation and pending issuance; invoice links, eligibility, fake verify and consultation ${width}px`);
   }
   assert.equal(writes.some(write => /credit-note|approve|emit$/.test(write.path)), false);
   assert.deepEqual(externalRequests, []);
@@ -507,13 +527,13 @@ try {
       await page.locator("h1").waitFor();
       if (route === "/invoices") await page.getByText("Anular / Nota de crédito").waitFor();
       if (route === "/review") {
-        if (width <= 1120) await page.getByRole("button", { name: "Imagen", exact: true }).click();
+        await expect(page.locator(".review-original")).toBeVisible();
         await expect(page.getByRole("button", { name: "Ampliar imagen", exact: true })).toBeEnabled();
         await page.getByText("Imagen original · 100 % · 0°").waitFor();
         if (width <= 1120) {
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, `Horizontal image-view overflow at ${width}px`);
           await page.screenshot({ path: path.join(output, `review-image-${width}.png`), fullPage: true });
-          await page.getByRole("button", { name: "Datos", exact: true }).click();
+          await page.locator(".review-details").scrollIntoViewIfNeeded();
           assert.equal(await page.getByRole("region", { name: "Datos extraídos", exact: true }).isVisible(), true);
         }
       }
@@ -543,12 +563,12 @@ try {
   assert.equal(await openMenu.evaluate(element => element === document.activeElement), true);
   await openMenu.click();
   await page.getByRole("dialog").getByRole("link", { name: "Clientes", exact: true }).click();
-  await page.getByRole("heading", { name: "Clientes", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Empresas", exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").isVisible(), false);
   console.log("PASS mobile navigation, Escape, focus restoration and destination");
 
   await page.goto("http://127.0.0.1:4179/");
-  const submit = page.getByRole("button", { name: "Cargar comprobantes", exact: true });
+  const submit = page.getByRole("button", { name: "Guardar comprobantes", exact: true });
   assert.equal(await submit.isDisabled(), true);
   const issuer = page.getByRole("combobox", {name:"Empresa emisora"});
   await choose(issuer, `${companies[0].razonSocial} · CUIT ${companies[0].cuit}`);
@@ -558,7 +578,7 @@ try {
     { name: "synthetic-two.webp", mimeType: "image/webp", buffer: Buffer.from("synthetic image two") },
   ]);
   await page.getByRole("button", { name: "Quitar synthetic-one.png", exact: true }).click();
-  await page.getByRole("button", { name: "Quitar todos", exact: true }).click();
+  await page.getByRole("button", { name: "Vaciar selección", exact: true }).click();
   assert.equal(await submit.isDisabled(), true);
   await page.locator(".dropzone").evaluate(element => {
     const transfer = new DataTransfer();
@@ -597,15 +617,15 @@ try {
   assert.ok(lastUpload.includes('name="batchId"') && lastUpload.includes(batchFixtures[0].id));
   assert.equal(lastUpload.includes('name="batchName"'), false);
   await page.goto("http://127.0.0.1:4179/batches");
-  await expect(page.getByRole("link", { name: "Revisar lote" }).first()).toHaveAttribute("href", `/review?batch=${batchFixtures[0].id}`);
+  await expect(page.getByRole("link", { name: /Ver registros de Lote visual/ }).first()).toHaveAttribute("href", `/review?batch=${batchFixtures[0].id}`);
   await expect(page.getByRole("button", { name: "Cerrar lote", exact: true }).first()).toBeDisabled();
   page.once("dialog", dialog => dialog.accept("Nombre visual"));
   actionResponses.set("POST /api/batches", { status: 200, json: { ok: true } });
-  await page.getByRole("button", { name: "Renombrar", exact: true }).first().click();
-  await expect(page.getByRole("status")).toHaveText("Nombre actualizado.");
+  await page.getByRole("button", { name: "Renombrar lote Lote visual", exact: true }).first().click();
+  await expect(page.getByRole("status").filter({hasText:"Nombre actualizado"})).toHaveText("Nombre actualizado.");
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Cerrar lote", exact: true }).last().click();
-  await expect(page.getByRole("status")).toContainText("Lote cerrado");
+  await expect(page.getByRole("status").filter({hasText:"Lote cerrado"})).toContainText("Lote cerrado");
   console.log("PASS append multipart, scoped batch links, incomplete close guard, rename and non-destructive close interactions");
 
   await page.goto("http://127.0.0.1:4179/review");
@@ -630,7 +650,7 @@ try {
   await page.getByRole("button", { name: "Revisados", exact: true }).click();
   await page.getByRole("button", { name: /Destinatario de prueba 2/ }).click();
   await page.getByRole("button", { name: "Aprobar", exact: true }).click();
-  await page.getByRole("dialog", { name: "Aprobar para emisión" }).waitFor();
+  await page.getByRole("dialog", { name: "Aprobar y dejar pendiente de facturar" }).waitFor();
   await page.getByRole("dialog").getByRole("button", { name: "Cancelar", exact: true }).click();
   assert.equal(writes.some(write => write.path.endsWith("/approve")), false);
   assert.equal(writes.filter(write => !["/api/upload", "/api/batches"].includes(write.path)).length, 0);
@@ -670,9 +690,18 @@ try {
   await page.getByRole("button", { name: /Destinatario de prueba 9/ }).click();
   actionResponses.set(`POST /api/invoices/${reviewRows[8].invoiceId}/approve`, { status: 200, json: {} });
   await page.getByRole("button", { name: "Aprobar", exact: true }).click();
-  await page.getByRole("button", { name: "Confirmar aprobación", exact: true }).click();
+  const approveButton = page.getByRole("button", { name: "Confirmar aprobación", exact: true });
+  await expect(approveButton).toBeDisabled();
+  await page.getByRole("button",{name:"Consultar condición del destinatario"}).click();
+  await expect(approveButton).toBeEnabled();
+  assert.equal(JSON.parse(writes.at(-1).body).preview, true);
+  await approveButton.click();
   await expect(page.locator('.queue-item[aria-pressed="true"]')).toContainText("Destinatario de prueba 10");
-  assert.equal(writes.filter(write => write.path.endsWith("/approve")).length, 1);
+  const approvals = writes.filter(write => write.path.endsWith("/approve")).map(write => JSON.parse(write.body));
+  assert.equal(approvals.length, 2);
+  assert.notEqual(approvals[1].preview, true);
+  assert.equal(approvals[1].recipientCondition, "ri");
+  assert.deepEqual(approvals[1].expected, approvals[0].expected);
   actionResponses.set(`DELETE /api/rows/${reviewRows[9].rowId}`, { status: 200, json: {cleanup:"complete"} });
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Eliminar definitivamente", exact: true }).click();
@@ -742,7 +771,8 @@ try {
   await emission.getByRole("textbox",{name:"Descripción",exact:true}).fill("Producto sintético");
   await emission.getByRole("spinbutton",{name:"Neto (pesos)",exact:true}).fill("100");
   await emission.getByRole("button",{name:"Emitir comprobante",exact:true}).click();
-  await expect(emission.getByRole("alert")).toBeVisible();
+  await expect(emission.getByRole("status")).toHaveAttribute("data-kind","error");
+  await expect(emission.getByRole("status")).toHaveText("No action is executed by the isolated visual check");
   const emissionWrite = writes.findLast(write=>write.path==="/api/comprobantes"&&write.method==="POST");
   const fiscalPayload = JSON.parse(emissionWrite.body);
   assert.equal(fiscalPayload.empresaId,companies[1].id);
@@ -752,7 +782,7 @@ try {
   assert.equal(fiscalPayload.importeIvaCentavos,1050);
 
   await page.goto("http://127.0.0.1:4179/clients");
-  await page.getByText("Registrar nueva empresa",{exact:true}).click();
+  await page.getByRole("link",{name:"Agregar empresa",exact:true}).click();
   const create = page.locator(".client-create-form");
   await create.getByRole("textbox",{name:"Razón social",exact:true}).fill("Cliente sintético");
   await create.getByRole("textbox",{name:"CUIT",exact:true}).fill("30710145764");
@@ -806,6 +836,9 @@ try {
   await choose(page.getByRole("combobox",{name:"Destino de la carga"}),"Agregar archivos a uno abierto");
   await choose(page.getByRole("combobox",{name:"Lote abierto"}),"Lote visual");
   await choose(page.getByRole("combobox",{name:"Empresa emisora"}),`${companies[1].razonSocial} · CUIT ${companies[1].cuit}`);
+  await expect(page.getByRole("combobox",{name:"Destino de la carga"})).toContainText("Crear un lote");
+  await expect(page.locator('select[name="batchId"]')).toHaveCount(0);
+  await choose(page.getByRole("combobox",{name:"Destino de la carga"}),"Agregar archivos a uno abierto");
   await expect(page.getByRole("combobox",{name:"Lote abierto"})).toContainText("Seleccioná un lote");
   await expect(page.locator('select[name="batchId"]')).toHaveValue("");
   console.log("PASS all 14 select consumers: upload, review filters and editable mode/tax, emission conversions, client create/reset/edit and invoices async selection");

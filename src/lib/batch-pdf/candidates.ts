@@ -3,7 +3,7 @@ import { batches, comprobantes, excelInvoiceRows, invoices, issuedInvoices, ocrR
 import type { Db } from "@/lib/db/types";
 import { reviewIdempotencyKey } from "@/lib/emission/review-emission-service";
 
-export function batchPdfCandidates(db: Db, batchId?: string) {
+export function batchPdfCandidates(db: Pick<Db, "select">, batchId?: string) {
   // Reuse the canonical review idempotency key with a per-row invoice ID.
   const comprobanteOrigin = sql`replace(${reviewIdempotencyKey("{id}")}, '{id}', ${invoices.id}::text)`;
   return db.select({

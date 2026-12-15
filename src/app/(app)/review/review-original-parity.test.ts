@@ -85,8 +85,9 @@ describe("ZIP review composition contracts (structural SSR and local style golde
     expect(compact).toMatch(/\.review-page\.work-area\{[^}]*border:1pxsolid/);
   });
 
-  it("stacks the original at 1250, narrows at 1050 and uses a vertical mobile list", () => {
+  it("narrows the queue at 1250, stacks the original at 1140 and uses a vertical mobile list", () => {
     expect(compact).toMatch(/@media\(max-width:1250px\)\{[\s\S]*?grid-template-columns:240pxminmax\(0,1fr\);gap:15px/);
+    expect(compact).toContain("@media(max-width:1140px){.review-page.work-content{grid-template-columns:minmax(0,1fr)");
     expect(compact).toContain("min-height:250px");
     expect(compact).toContain("min-height:200px;max-height:330px");
     expect(compact).toMatch(/@media\(max-width:1050px\)\{[\s\S]*?grid-template-columns:220pxminmax\(0,1fr\)/);

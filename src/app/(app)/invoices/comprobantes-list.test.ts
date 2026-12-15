@@ -8,6 +8,8 @@ vi.mock("react", async importOriginal => {
 });
 import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("@/components/ui/app-select", () => ({ AppSelect: () => null }));
+// Keep the report's independent hooks out of the list's mocked state sequence.
+vi.mock("../report-download", () => ({ MonthlyReport: () => null }));
 
 it("does not admit another issuer's rows or a malformed response", () => {
   const own = { id: "own", empresaId: "b", estado: "aprobado" };

@@ -17,8 +17,8 @@ import invoiceStyles from "../src/app/(app)/invoices/invoices.module.css";
 const pages: Record<string, () => Promise<React.JSX.Element>> = {
   "/": Home,
   "/invoice-import": async () => <ImportForm clients={[
-    { id: "visual-issuer-one", razonSocial: "Empresa de demostración", cuit: "20123456786" },
-    { id: "visual-issuer-two", razonSocial: "Otra empresa de demostración", cuit: "20123456786" },
+    { id: "00000000-0000-4000-8000-000000001000", razonSocial: "Empresa de prueba visual", cuit: "30710145764" },
+    { id: "00000000-0000-4000-8000-000000001001", razonSocial: "Servicios del Sur", cuit: "30710145764" },
   ]} />,
   "/invoice-actions": async () => <main className={`page-content ${invoiceStyles.page}`}><h1>Reservas sintéticas</h1><ReservedAttempts enabled rows={[
     { invoiceId: "synthetic-eligible", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 1, importeTotalCentavos: 100, canConsult: true },

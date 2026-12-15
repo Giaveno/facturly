@@ -1,0 +1,8 @@
+.monthly { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 0 20px 16px; }
+.monthly label { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.monthly input { min-height: 33px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.monthly small { flex: 1 1 230px; color: var(--muted); font-size: 11px; }
+.report { min-width: 0; }
+.report button { display: inline-flex; gap: 6px; align-items: center; min-height: 31px; padding: 5px 8px; border: 1px solid #cfe2f4; border-radius: 7px; color: #385b7a; background: #e7f3ff; font-size: 11px; font-weight: 650; }
+.report button:not(:disabled):hover { background: #dbeefe; }
+.report p { margin: 6px 0 0; font-size: 11px; color: var(--danger); }

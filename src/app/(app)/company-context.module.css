@@ -1,4 +1,9 @@
-.context { display: grid; gap: 6px; padding: 16px 28px 0; max-width: 640px; }
-.context label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.context { display: grid; gap: 6px; padding: 14px 35px 0; max-width: 1620px; margin-inline: auto; }
+.context label { min-width: 0; display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
 .context small { color: var(--muted); line-height: 1.5; }
+@media (min-width: 1051px) {
+  .context { grid-template-columns: minmax(0, 560px) minmax(240px, 1fr); align-items: center; gap: 16px; }
+  .context label { grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: center; }
+}
+@media (max-width: 1250px) { .context { padding-inline: 25px; } }
 @media (max-width: 720px) { .context { padding: 16px 16px 0; max-width: 100%; } }
