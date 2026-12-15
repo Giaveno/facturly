@@ -10,6 +10,7 @@ import { isUuid } from "@/lib/uuid";
 import { inngest } from "@/lib/inngest/client";
 import { batchEmissionRows, summarizeBatch } from "./batch-summary";
 import { readEmissionsEnabled, assertEmissionConfiguration, EmissionConfigurationError } from "@/adapters/arca/emissions";
+import { selectedBatchBinding } from "./batch-pilot-config";
 import { BatchError } from "@/lib/batches/batches";
 import { assertConfirmedEmissionEnvironment, createEmissionRequest, dispatchEmissionRequest, EmissionRequestError, getEmissionRequest } from "./request-emission";
 import { isExplicitArcaEnvironment } from "./presentation-environment";
@@ -58,6 +59,11 @@ export async function handleEmissionRequest(req: Request, id: string, kind: "inv
     const batchBinding = "batchBinding" in body ? body.batchBinding : undefined;
     if (batchBinding !== undefined && (typeof batchBinding !== "string" || !/^[a-f0-9]{64}$/.test(batchBinding))) {
       return failure(400, "Resumen de lote inválido.");
+    }
+    if (confirmedEnvironment === "production" && selectedBatchBinding(process.env) &&
+        (kind !== "batch" || !("checkedIssuer" in body) || body.checkedIssuer !== true ||
+         !("checkedSales" in body) || body.checkedSales !== true)) {
+      return failure(400, "Confirmá la empresa, el punto de venta y la selección del lote.");
     }
     const request = await createEmissionRequest(db, body.requestId, kind === "invoice" ? { invoiceId: id } : { batchId: id }, confirmedEnvironment, retry, process.env, expectedAttempt, batchBinding);
     const dispatch = await dispatchEmissionRequest(db, request.id, event => inngest.send(event), confirmedEnvironment, process.env, request.attempt);

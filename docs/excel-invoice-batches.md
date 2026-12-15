@@ -73,7 +73,7 @@ Old events containing only `invoiceIds`, and events omitting a selection, are re
 
 ## Safety and migration
 
-Production admission is unchanged: the master emission switch, selected pilot invoice, supported fiscal scope, environment checks, approval matching and gateway admission remain enforced. This is not approval for general production rollout. The scheduled fiscal recovery path remains consultation/reconciliation, not issuance of merely approved work.
+Production defaults to the individual pilot. The optional Excel batch pilot requires manual approval, a server-selected summary digest, explicit operator confirmation and matching worker configuration. Its limits are 10 invoices, ARS 100,000 each and ARS 500,000 in total. The stored scope for this pilot is `batch:<uuid>:<digest>`. The API returns the original scope and a separate `pilotBinding` for retries. All original rows count toward the caps even after partial completion. Both pilots enforce the master emission switch. Scheduled recovery only consults and reconciles existing reservations. See [production checklist](checklist-salida-produccion.md).
 
 Migration `0016_explicit_emission_requests.sql` adds only the two request tables, ownership foreign keys and item-state constraint. Its snapshot extends the pre-existing 0015 historical-import snapshot and its journal entry follows 0015. Generation does not apply the migration to a configured database. Existing historical evidence and receipt data remain unchanged.
 

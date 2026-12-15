@@ -1,3 +1,5 @@
+import { splitPilotScope, selectedBatchBinding } from "./batch-pilot-config";
+import { verifyPilotBatch } from "./batch-admission";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { comprobantes, emissionRequestItems, emissionRequests } from "@/lib/db/schema";
@@ -45,7 +47,7 @@ export async function getEmissionRequest(db: Db, id: string) {
   const [request] = await db.select().from(emissionRequests).where(eq(emissionRequests.id, id));
   if (!request) return null;
   const items = await db.select().from(emissionRequestItems).where(eq(emissionRequestItems.requestId, id)).orderBy(emissionRequestItems.invoiceId);
-  return { ...request, items, retryState: await retryState(db, request, items), outcomes: request.invoiceIds.flatMap(invoiceId => {
+  return { ...request, ...splitPilotScope(request.scope), items, retryState: await retryState(db, request, items), outcomes: request.invoiceIds.flatMap(invoiceId => {
     const result = items.find(item => item.invoiceId === invoiceId)?.result;
     return result ? [result] : [];
   }) };
@@ -82,13 +84,17 @@ export async function createEmissionRequest(db: Db, id: string, selection: Emiss
   if (!isUuid(id)) throw new EmissionRequestError(400, "Identificador de solicitud inválido.");
   if (retry && (!expectedAttempt || !isUuid(expectedAttempt))) throw new EmissionRequestError(400, "Se requiere el intento observado para reintentar.");
   assertConfirmedEmissionEnvironment(confirmedEnvironment, env);
-  const scope = scopeFor(selection);
+  const selectedBinding = confirmedEnvironment === "production" ? selectedBatchBinding(env) : null;
+  if (selectedBinding && (!selection.batchId || batchBinding !== selectedBinding)) {
+    throw new EmissionRequestError(409, "Confirmá el resumen original del lote autorizado.");
+  }
+  const scope = scopeFor(selection) + (selectedBinding ? ":" + selectedBinding : "");
   await db.transaction(async tx => {
     const [existing] = await tx.select().from(emissionRequests).where(eq(emissionRequests.id, id)).for("update");
     if (existing) {
       if (existing.scope !== scope) throw new EmissionRequestError(409, "La solicitud ya pertenece a otra selección.");
       requireStoredEnvironment(existing.confirmedEnvironment, env, confirmedEnvironment);
-      assertEmissionSelectionAllowed(env, existing.invoiceIds);
+      await validateSelection(tx, env, existing.invoiceIds, splitPilotScope(existing.scope));
       const items = await tx.select().from(emissionRequestItems).where(eq(emissionRequestItems.requestId, id));
       const retryableIds = items.filter(item => !item.result || item.result.outcome === "failed_transient").map(item => item.invoiceId);
       if (retry && expectedAttempt !== existing.attempt) throw new EmissionRequestError(409, "Intento de emisión obsoleto. Actualice el estado.", id);
@@ -117,7 +123,7 @@ export async function createEmissionRequest(db: Db, id: string, selection: Emiss
     if (concurrent) {
       if (concurrent.scope !== scope) throw new EmissionRequestError(409, "La solicitud ya pertenece a otra selección.");
       requireStoredEnvironment(concurrent.confirmedEnvironment, env, confirmedEnvironment);
-      assertEmissionSelectionAllowed(env, concurrent.invoiceIds);
+      await validateSelection(tx, env, concurrent.invoiceIds, splitPilotScope(concurrent.scope));
       return;
     }
     const rows = await batchEmissionRows(tx, batchId);
@@ -134,7 +140,7 @@ export async function createEmissionRequest(db: Db, id: string, selection: Emiss
     }
     const invoiceIds = selected.flatMap(row => row.invoiceId ? [row.invoiceId] : []).sort();
     assertConfirmedEmissionEnvironment(confirmedEnvironment, env);
-    assertEmissionSelectionAllowed(env, invoiceIds);
+    await validateSelection(tx, env, invoiceIds, splitPilotScope(scope));
     const [inserted] = await tx.insert(emissionRequests).values({ id, scope, invoiceIds, confirmedEnvironment }).onConflictDoNothing().returning();
     if (!inserted) throw new EmissionRequestError(409, "La solicitud cambió; vuelva a intentar con el mismo identificador.", id);
     for (const invoiceId of invoiceIds) {
@@ -149,6 +155,21 @@ export async function createEmissionRequest(db: Db, id: string, selection: Emiss
   const request = await getEmissionRequest(db, id);
   if (!request) throw new EmissionRequestError(404, "Solicitud de emisión inexistente.");
   return request;
+}
+
+async function validateSelection(db: Db, env: Record<string, string | undefined>, ids: string[],
+  selection: { scope: string; pilotBinding?: string }) {
+  assertEmissionConfiguration(env);
+  if (!selection.pilotBinding && !selectedBatchBinding(env)) {
+    assertEmissionSelectionAllowed(env, ids);
+    return;
+  }
+  if (!selection.pilotBinding || !selectedBatchBinding(env)) throw new EmissionRequestError(409, "Lote sin autorización vigente.");
+  try {
+    return await verifyPilotBatch(db, env, selection.scope, ids, selection.pilotBinding);
+  } catch {
+    throw new EmissionRequestError(409, "Revisá el lote original, sus aprobaciones y los topes del piloto.");
+  }
 }
 
 export function assertEmissionSelectionAllowed(env: Record<string, string | undefined>, invoiceIds: string[]) {
@@ -166,7 +187,7 @@ export async function dispatchEmissionRequest(db: Db, id: string, send: (event: 
   const request = await getEmissionRequest(db, id);
   if (!request) throw new EmissionRequestError(404, "Solicitud de emisión inexistente.");
   requireStoredEnvironment(request.confirmedEnvironment, env, confirmedEnvironment);
-  assertEmissionSelectionAllowed(env, request.invoiceIds);
+  await validateSelection(db, env, request.invoiceIds, request);
   if (expectedAttempt && request.attempt !== expectedAttempt) throw new EmissionRequestError(409, "Intento de emisión obsoleto.", id);
   if (request.dispatchedAt) return { dispatched: true };
   if (request.retryState !== "schedule") return { dispatched: false };
@@ -201,7 +222,7 @@ export async function loadEmissionRequestForAttempt(db: Db, id: string, attempt:
   if (!request.invoiceIds.length || new Set(request.invoiceIds).size !== request.invoiceIds.length || request.items.length !== request.invoiceIds.length || request.invoiceIds.some(invoiceId => !isUuid(invoiceId) || !request.items.some(item => item.invoiceId === invoiceId))) {
     throw new EmissionRequestError(409, "La selección de emisión no coincide con su solicitud.");
   }
-  assertEmissionSelectionAllowed(env, request.invoiceIds);
+  await validateSelection(db, env, request.invoiceIds, request);
   return { ...request, confirmedEnvironment };
 }
 
@@ -211,22 +232,33 @@ export async function executeEmissionRequest(deps: ComprobanteEmissionDeps, id: 
   const request = await loadEmissionRequestForAttempt(deps.db, id, attempt, env);
   const { confirmedEnvironment } = request;
   const assertIssuanceEnvironment = () => {
+    if (request.pilotBinding && selectedBatchBinding(env) !== request.pilotBinding)
+      throw new EmissionRequestError(409, "Cambió la autorización del lote.");
     assertConfirmedEmissionEnvironment(confirmedEnvironment, env);
     const effective = resolveEmissionEnvironment(env, deps.environment);
     assertGatewayEnvironment(deps.gateway, effective);
   };
   function assertActiveAttempt(current: RequestRow | undefined) {
     if (current?.attempt !== attempt) throw new EmissionRequestError(409, "Intento de emisión obsoleto.");
+    if (current.scope !== request.scope + (request.pilotBinding ? ":" + request.pilotBinding : "") ||
+        JSON.stringify(current.invoiceIds) !== JSON.stringify(request.invoiceIds))
+      throw new EmissionRequestError(409, "Cambió la selección de la solicitud.");
     if (current.failedAt) throw new EmissionRequestError(409, "El intento de emisión ya terminó.");
     requireStoredEnvironment(current.confirmedEnvironment, env, confirmedEnvironment);
   }
   const emissionDeps = {
     ...deps, environment: confirmedEnvironment, assertIssuanceEnvironment,
+    verifyBatchBeforeDispatch: request.pilotBinding ? async () => {
+      const live = await loadEmissionRequestForAttempt(deps.db, id, attempt, env);
+      if (live.pilotBinding !== request.pilotBinding || live.scope !== request.scope)
+        throw new EmissionRequestError(409, "La autorización original del lote cambió.");
+    } : undefined,
     beforeReserve: async (tx: Db) => {
       // Fence stale workers under the same lock the retry uses. If a reservation
       // already exists, retry cannot rotate while it still needs consultation.
       const [current] = await tx.select().from(emissionRequests).where(eq(emissionRequests.id, id)).for("update");
       assertActiveAttempt(current);
+      if (request.pilotBinding) await validateSelection(tx, env, request.invoiceIds, request);
     },
   };
   assertIssuanceEnvironment();
@@ -248,7 +280,11 @@ export async function executeEmissionRequest(deps: ComprobanteEmissionDeps, id: 
       });
       if (cached) return cached;
       assertIssuanceEnvironment();
-      const [outcome] = await emitReviewedBatch(emissionDeps, [invoiceId]);
+      const pilot = request.pilotBinding ? await validateSelection(deps.db, env, request.invoiceIds, request) : undefined;
+      const candidate = pilot?.find(row => row.invoiceId === invoiceId);
+      if (request.pilotBinding && !candidate) throw new EmissionRequestError(409, "Comprobante fuera del lote.");
+      const [outcome] = await emitReviewedBatch({ ...emissionDeps, batchPilot: candidate && request.pilotBinding ?
+        { candidate, binding: request.pilotBinding } : undefined }, [invoiceId]);
       if (!outcome) throw new Error("Missing explicit emission result");
       return deps.db.transaction(async tx => {
         const [current] = await tx.select().from(emissionRequests).where(eq(emissionRequests.id, id)).for("update");

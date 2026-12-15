@@ -15,6 +15,7 @@ interface RequestItem {
   result: { outcome: string; error?: string } | null;
 }
 interface RequestView {
+  pilotBinding?: string;
   id: string;
   attempt: string;
   scope: string;
@@ -198,6 +199,9 @@ export default function EmissionControls({ kind, id, ready = false, environment,
 
   const canStart = enabled && !processing && (kind === "invoice" ||
     (!!summary?.amounts && !summary.pending && summary.environment === environment));
+  const [checkedIssuer, setCheckedIssuer] = useState(false);
+  const [checkedSales, setCheckedSales] = useState(false);
+  const confirmBatch = confirmation?.environment === "production" && confirmation.scope.startsWith("batch:");
   function open(request?: RequestView) {
     if (pending.current || !loaded || !enabled || (!request && !canStart) || !isExplicitArcaEnvironment(environment) || (request && request.confirmedEnvironment !== environment)) return;
     if (request && request.retryState !== "schedule" && request.retryState !== "retry") return;
@@ -205,6 +209,8 @@ export default function EmissionControls({ kind, id, ready = false, environment,
     if (!emissionRequestRoutes(scope, targetScope) || (request && kind === "invoice" && !request.invoiceIds.includes(id))) return;
     const currentContext = summary ? { batch: context.batch, issuer: summary.issuer, issuerCuit: summary.issuerCuit, pointOfSale: summary.pointOfSale, summary } : context;
     const originalContext = request ? {} : contexts.current.get(pendingIds.current.get(targetScope) ?? "") ?? currentContext;
+    setCheckedIssuer(false);
+    setCheckedSales(false);
     setConfirmation({ widgetScope: scope, scope: targetScope, context: { ...originalContext }, request, environment });
   }
   async function submit(snapshot: Confirmation) {
@@ -224,7 +230,7 @@ export default function EmissionControls({ kind, id, ready = false, environment,
     const originalScope = snapshot.widgetScope;
     setBusy(true); setMessage(""); setConfirmation(null);
     try {
-      const response = await fetch(routes.post, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: true, confirmedEnvironment: snapshot.environment, requestId, retry: !!request, attempt: request?.attempt, batchBinding: snapshot.context.summary?.binding }) });
+      const response = await fetch(routes.post, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: true, confirmedEnvironment: snapshot.environment, requestId, retry: !!request, attempt: request?.attempt, checkedIssuer, checkedSales, batchBinding: request?.pilotBinding ?? snapshot.context.summary?.binding }) });
       const body: unknown = await response.json();
       const text = emissionSubmissionMessage(response.ok, body);
       if (currentScope.current === originalScope) {
@@ -277,6 +283,9 @@ export default function EmissionControls({ kind, id, ready = false, environment,
     {summary && <>
       {summary.issuer && <p>{summary.issuer} · CUIT {summary.issuerCuit} · Punto de venta {String(summary.pointOfSale).padStart(4, "0")}</p>}
       <BatchTotals summary={summary} />
+      {environment === "production" && summary.amounts && !summary.pending && !enabled &&
+        <details><summary>Identificador del lote revisado</summary><code style={{ overflowWrap: "anywhere" }}>{summary.binding}</code>
+          <p>Cambia al editar la selección o los datos fiscales. No habilita la emisión.</p></details>}
     </>}
     {loaded && !enabled && <p>Emisión desactivada</p>}
     {summary && summary.pending > 0 && <p>Completá la revisión antes de emitir el lote.</p>}
@@ -317,8 +326,13 @@ export default function EmissionControls({ kind, id, ready = false, environment,
           {details?.amount && <><dt>Importe (ARS)</dt><dd>{details.amount}</dd></>}
         </dl>}
         {details?.summary && <BatchTotals summary={details.summary} />}
+        {confirmBatch && <fieldset>
+          <legend>Confirmación del lote en producción</legend>
+          <label><input type="checkbox" checked={checkedIssuer} onChange={e => setCheckedIssuer(e.target.checked)} /> Verifiqué la empresa y el punto de venta.</label>
+          <label><input type="checkbox" checked={checkedSales} onChange={e => setCheckedSales(e.target.checked)} /> Revisé los destinatarios, la cantidad y los importes del lote original.</label>
+        </fieldset>}
         <p className={styles.note}>Aprobar no emite. Confirmar solicita la emisión; el resultado fiscal se consulta después.</p>
-        <AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction disabled={busy || !enabled || !knownEnvironment || !confirmation} onClick={() => { if (confirmation) void submit(confirmation); }}>Confirmar solicitud</AlertDialogAction></AlertDialogFooter>
+        <AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction disabled={busy || !enabled || !knownEnvironment || !confirmation || (confirmBatch && (!checkedIssuer || !checkedSales))} onClick={() => { if (confirmation) void submit(confirmation); }}>Confirmar solicitud</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
     {showRefresh && <Button type="button" variant="ghost" size="lg" disabled={busy} onClick={() => { if (pending.current) return; pending.current = true; setBusy(true); void refresh().then(() => { if (currentScope.current === scope) { setMessage(""); router.refresh(); } }).catch(() => { if (currentScope.current === scope) setMessage("No se pudo actualizar el estado de emisión."); }).finally(() => { pending.current = false; setBusy(false); }); }}>Actualizar emisión</Button>}

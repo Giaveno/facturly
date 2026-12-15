@@ -255,3 +255,20 @@ it("never replaces the stored environment on retry or replay", async () => {
   expect(seams.send).not.toHaveBeenCalled();
   expect(await getEmissionRequest(handle.db, requestId)).toEqual(original);
 });
+
+it("requires both operator checks before scheduling a production batch", async () => {
+  const binding = "b".repeat(64);
+  vi.stubEnv("ARCA_ENV", "production");
+  vi.stubEnv("ARCA_PRODUCTION_BATCH_REVIEW", "true");
+  vi.stubEnv("ARCA_PRODUCTION_BATCH_BINDING", binding);
+  seams.send.mockClear();
+  try {
+    for (const checks of [{}, { checkedIssuer: true }, { checkedSales: true }]) {
+      const response = await batchPost(request("POST", { requestId: randomUUID(), confirmed: true,
+        confirmedEnvironment: "production", batchBinding: binding, ...checks }), context(randomUUID()));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/punto de venta/);
+    }
+    expect(seams.send).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
+});

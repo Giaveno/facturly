@@ -1,7 +1,7 @@
 # Facturly · Checklist de salida a producción
 
 **14/12/2026 · Solo consultas. Mantener la facturación desactivada.**
-La instalación local permite consultar Padrón y previsualizar Excel. La base configurada es de prueba. Falta validar el puesto definitivo y el alcance fiscal. La emisión masiva de Facturas A y B desde Excel sigue bloqueada por el código del piloto.
+La instalación local permite consultar Padrón y previsualizar Excel. La base configurada es de prueba. Falta validar el puesto definitivo y el alcance fiscal. El piloto por lote A/B/C está desactivado por defecto. La preparación, la aprobación y la autorización para emitir son pasos separados.
 
 Para revisar los certificados locales, ejecutar **node scripts/vencimiento-arca.mjs** desde la raíz del proyecto. El control avisa cuando faltan 30 días o menos. Solo revisa las fechas de los archivos .crt y .cer en facturly-arca.
 
@@ -37,12 +37,20 @@ Completar estos controles sobre la misma versión candidata. Registrar fecha, re
 - [x] **Simulación local A/B/C.** En la raíz del proyecto, ejecutar `pnpm run simulate:abc` con la emisión desactivada. Usa dos Excel sintéticos en memoria, PGlite temporal, Padrón simulado y un proveedor local de prueba. La prueba exige que el circuito de emisión normal rechace la solicitud. Comprueba los importes y la numeración independiente por serie de 200 A, 200 B y 100 C. No verifica la autorización de ARCA ni la entrega por el procesador de tareas.
 
 - [ ] Definir con el responsable contable las combinaciones admitidas de emisor, receptor, tipo, IVA, moneda, punto de venta y límites de cantidad e importe.
-- [ ] Implementar y probar la admisión del lote en el servidor y en el procesador. Rechazar cambios de selección, entorno o importes después de confirmar. Mantener la protección por comprobante en cada reintento.
+- [x] Implementar y probar con simuladores la admisión del lote en el servidor y en el procesador. Rechazar cambios de selección, entorno o importes después de confirmar. Mantener la protección por comprobante en cada reintento.
 - [ ] Validar en simulación un lote representativo de la operación real, con rechazos parciales y respuestas perdidas. Revisar comprobantes y totales. Obtener autorización independiente para el primer lote acotado.
+
+### Etapa 4 · Piloto por lote
+
+Conservar `EMISSIONS_ENABLED=false` durante la preparación. En producción, `ARCA_PRODUCTION_BATCH_REVIEW` permite preparar ventas de Excel para revisión manual. Es incompatible con el piloto individual y con una instancia de solo consulta. La importación deja las filas en Revisión, sin programar envíos.
+
+Después de aprobar, contrastar la empresa, el punto de venta, las filas y los totales del lote completo. El resumen muestra el identificador del lote revisado con la facturación pausada. Para el piloto, el servidor y el procesador exigen que ese identificador coincida con `ARCA_PRODUCTION_BATCH_BINDING`. La confirmación de emisión exige verificar el emisor y las ventas. Ninguna opción reemplaza la autorización explícita de Martín.
+
+Los topes se aplican al lote original, incluidos los comprobantes ya procesados. Si se interrumpe, conciliar los resultados inciertos antes de reintentar. Conservar la selección y el identificador originales. Si hay diferencias, detenerse y revisar. Las pruebas aisladas cubren cambios antes de programar y después de reservar, reintentos y duplicados. El reinicio completo del puesto queda para la etapa 5.
 
 ### Ensayo de límites y confirmaciones del piloto
 
-En **Importar Excel → Vista previa → Ensayo del piloto A/B/C**, con entorno Producción y facturación desactivada, verificar estos máximos inclusivos. Son límites internos del ensayo y no habilitan envíos.
+En **Importar Excel → Vista previa → Ensayo del piloto A/B/C**, con entorno Producción y facturación desactivada, verificar estos máximos inclusivos. El servidor y el procesador aplican los mismos límites al piloto por lote.
 
 | Control | Máximo |
 | --- | ---: |

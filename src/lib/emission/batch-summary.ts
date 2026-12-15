@@ -6,6 +6,7 @@ import { reviewIdempotencyKey } from "./review-emission-service";
 
 export async function batchEmissionRows(db: Db, batchId: string) {
   const fields = {
+    batchId: sql<string>`${batchId}::text`, recipient: invoices.condicionIvaReceptorId,
     invoiceId: invoices.id, status: invoices.status, fiscalState: comprobantes.estado,
     type: invoices.cbteTipo, net: invoices.importeNetoCentavos, tax: invoices.importeIvaCentavos,
     total: invoices.importeTotalCentavos, snapshot: invoices.approvalSnapshot,

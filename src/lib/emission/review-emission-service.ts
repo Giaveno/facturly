@@ -1,3 +1,5 @@
+import { isVerifiedCandidate } from "./batch-admission";
+import { selectedBatchBinding } from "./batch-pilot-config";
 import { and, eq, isNotNull, lte } from "drizzle-orm";
 import { issuedInvoices, comprobantes, emissionSeriesClaims } from "@/lib/db/schema";
 import { loadInvoiceContext } from "@/lib/review/workflow";
@@ -21,7 +23,15 @@ export async function reviewEmissionInput(deps: ComprobanteEmissionDeps, invoice
   assertRowEmittable(row.status);
   const environment = resolveEmissionEnvironment(deps.env ?? process.env, deps.environment);
   assertGatewayEnvironment(deps.gateway, environment);
-  if (environment === "production") {
+  const pilot = deps.batchPilot;
+  if (environment === "production" && pilot) {
+    const { candidate, binding } = pilot;
+    if (!isVerifiedCandidate(candidate, binding) || selectedBatchBinding(deps.env ?? process.env) !== binding ||
+        candidate.invoiceId !== invoiceId || !invoice.approvalSnapshot ||
+        !matchesApprovalSnapshot(candidate.currentApproval, invoice.approvalSnapshot) ||
+        candidate.receiptType !== invoice.cbteTipo || candidate.totalCents !== invoice.importeTotalCentavos)
+      throw new Error(PILOT_SCOPE_MESSAGE);
+  } else if (environment === "production") {
     assertSelectedPilotInvoice(deps.env ?? process.env, invoiceId);
     if (client.condicionIva !== "monotributista" || invoice.cbteTipo !== 11 || invoice.moneda !== "PES" || invoice.cotizacion !== 1 || invoice.condicionIvaReceptorId !== 5 || invoice.receptorDocTipo !== 99 || invoice.receptorDocNro !== 0 || invoice.approvalSnapshot?.recipientMode !== "consumer_final") throw new Error(PILOT_SCOPE_MESSAGE);
   }
@@ -32,12 +42,16 @@ export async function reviewEmissionInput(deps: ComprobanteEmissionDeps, invoice
   }
   const snapshot = invoice.approvalSnapshot;
   if (snapshot.issuerCondition === "consumidorFinal") throw new Error("Condición IVA del emisor inválida.");
-  if (environment === "production" && (invoice.importeTotalCentavos !== snapshot.amount || invoice.importeNetoCentavos !== snapshot.amount || invoice.importeIvaCentavos !== 0)) throw new Error(PILOT_SCOPE_MESSAGE);
+  if (environment === "production" && !pilot && (invoice.importeTotalCentavos !== snapshot.amount || invoice.importeNetoCentavos !== snapshot.amount || invoice.importeIvaCentavos !== 0)) throw new Error(PILOT_SCOPE_MESSAGE);
   const [historical] = await deps.db.select({ id: issuedInvoices.id }).from(issuedInvoices).where(eq(issuedInvoices.invoiceId, invoiceId));
   if (historical) throw new Error("La factura tiene una reserva histórica y no puede reenviarse a ARCA.");
   const { cbteTipo, receptorDocTipo, receptorDocNro, condicionIvaReceptorId, fechaEmision, importeNetoCentavos, importeIvaCentavos, importeTotalCentavos } = invoice;
   if (cbteTipo == null || receptorDocTipo == null || receptorDocNro == null || condicionIvaReceptorId == null || !fechaEmision || importeNetoCentavos == null || importeIvaCentavos == null || importeTotalCentavos == null) throw new Error("La aprobación no contiene todos los datos fiscales.");
-  const fiscal = buildReviewFiscalData({ ...row, issuerCondition: client.condicionIva }, null);
+  const fiscal = buildReviewFiscalData({ ...row, issuerCondition: client.condicionIva }, pilot?.candidate.verifiedRecipient ?? null);
+  if (pilot && (fiscal.amounts.net !== importeNetoCentavos || fiscal.amounts.iva !== importeIvaCentavos ||
+      fiscal.receptorDocTipo !== receptorDocTipo || fiscal.receptorDocNro !== receptorDocNro ||
+      fiscal.condicionIvaReceptorId !== condicionIvaReceptorId || snapshot.date !== fechaEmision ||
+      invoice.moneda !== "PES" || invoice.cotizacion !== 1 || fiscal.taxRate !== invoice.taxRate)) throw new Error(PILOT_SCOPE_MESSAGE);
   const fallback: ComprobanteItem = { descripcion: row.fields.name || "Comprobante revisado", netoCentavos: importeNetoCentavos, ivaCentavos: importeIvaCentavos, exentoCentavos: 0, tributosCentavos: 0, totalCentavos: importeTotalCentavos, alicuota: cbteTipo === 11 ? 0 : invoice.taxRate as ComprobanteItem["alicuota"] };
   const detailed: ComprobanteItem[] | undefined = invoice.approvalSnapshot.itemSnapshot ? JSON.parse(invoice.approvalSnapshot.itemSnapshot) : undefined;
   return {
@@ -53,7 +67,7 @@ export async function reviewEmissionInput(deps: ComprobanteEmissionDeps, invoice
 export async function emitReviewedInvoice(deps: ComprobanteEmissionDeps, invoiceId: string) {
   assertEmissionConfiguration(deps.env ?? process.env);
   const input = await reviewEmissionInput(deps, invoiceId);
-  if (resolveEmissionEnvironment(deps.env ?? process.env, deps.environment) === "production") admitReviewedPilotInput(input, invoiceId);
+  if (resolveEmissionEnvironment(deps.env ?? process.env, deps.environment) === "production") admitReviewedPilotInput(input, invoiceId, deps.batchPilot);
   return emitComprobante(deps, input);
 }
 

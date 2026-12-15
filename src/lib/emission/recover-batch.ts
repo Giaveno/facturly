@@ -1,3 +1,4 @@
+import { splitPilotScope } from "./batch-pilot-config";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { ArcaEnvironment } from "@/adapters/arca/constants";
@@ -28,7 +29,7 @@ interface Dependencies {
 async function lockAttempt(db: Db, input: Recovery) {
   const [request] = await db.select().from(emissionRequests)
     .where(eq(emissionRequests.id, input.requestId)).for("update");
-  if (!request || request.scope !== "batch:" + input.batchId) {
+  if (!request || splitPilotScope(request.scope).scope !== "batch:" + input.batchId) {
     throw new EmissionRequestError(404, "La solicitud no pertenece a este lote.");
   }
   if (request.attempt !== input.attempt || request.confirmedEnvironment !== input.environment) {

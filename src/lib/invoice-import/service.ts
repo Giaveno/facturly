@@ -15,6 +15,8 @@ import { isValidCuit } from "@/domain/cuit";
 import { lookupExcelRecipients, type PreviewLookupOptions } from "@/lib/review/recipient-condition";
 import { isVerifiedRecipientCondition, type VerifiedRecipientCondition } from "@/domain/review-fiscal-data";
 import { readEmissionsEnabled } from "@/adapters/arca/emissions";
+import { batchReviewEnabled } from "@/lib/emission/batch-pilot-config";
+import { pilotCaps } from "@/lib/emission/production-batch-preflight";
 import { pilotPreview } from "./pilot-rehearsal";
 import { simulateExcelBatch } from "./simulation";
 import { cbteTipo } from "@/domain/policy";
@@ -175,8 +177,15 @@ export async function confirmInvoiceImport(db: Db, input: InvoiceImportConfirmat
     if (input.binding !== previewBinding(parsed.binding, expected)) throw new InvoiceImportError(409, "El archivo, la empresa o la configuración cambió. Genere una nueva vista previa.");
     if (parsed.errors.length || !parsed.rows.length) throw new InvoiceImportError(422, "Corrija todos los errores del archivo antes de importar. No se importó ninguna fila.", parsed.errors);
     const pilot = input.environment === "production";
+    const batchPilot = pilot && batchReviewEnabled(process.env);
+    if (batchPilot && (parsed.rows.length > pilotCaps.maxInvoices ||
+        parsed.rows.some(row => !Number.isSafeInteger(row.totalCentavos) || row.totalCentavos <= 0 ||
+          row.totalCentavos > pilotCaps.maxInvoiceCents) ||
+        parsed.rows.reduce((sum, row) => sum + row.totalCentavos, 0) > pilotCaps.maxBatchCents)) {
+      throw new InvoiceImportError(422, "El lote supera los límites del piloto. Revisá la cantidad y los importes.");
+    }
     const [candidate] = parsed.rows;
-    if (pilot && (parsed.rows.length !== 1 || candidate?.concept !== 2 || candidate.recipientMode !== "consumer_final" || client.condicionIva !== "monotributista")) {
+    if (pilot && !batchPilot && (parsed.rows.length !== 1 || candidate?.concept !== 2 || candidate.recipientMode !== "consumer_final" || client.condicionIva !== "monotributista")) {
       throw new InvoiceImportError(422, "En producción, importe una sola Factura C de servicios a consumidor final, con un emisor monotributista.");
     }
     const [previous] = await tx.select().from(invoiceImportReceipts).where(and(eq(invoiceImportReceipts.clientId, client.id), eq(invoiceImportReceipts.binding, parsed.binding)));
@@ -184,7 +193,7 @@ export async function confirmInvoiceImport(db: Db, input: InvoiceImportConfirmat
       const existing = await tx.select({ id: invoices.id, status: invoices.status }).from(excelInvoiceRows)
         .innerJoin(invoices, eq(invoices.excelRowId, excelInvoiceRows.id)).where(eq(excelInvoiceRows.receiptId, previous.id));
       return { receipt: previous, repeated: true, approvedCount: 0, reviewedCount: 0,
-        hasReviewed: existing.some(invoice => invoice.status === "REVIEWED"), pilotInvoiceId: pilot ? existing[0]?.id : undefined };
+        hasReviewed: existing.some(invoice => invoice.status === "REVIEWED"), pilotInvoiceId: pilot && !batchPilot ? existing[0]?.id : undefined };
     }
     const existing = await tx.select().from(excelInvoiceRows).where(eq(excelInvoiceRows.clientId, client.id));
     const byReference = new Map(existing.map(source => [source.externalReference, source]));
@@ -228,7 +237,7 @@ export async function confirmInvoiceImport(db: Db, input: InvoiceImportConfirmat
       if (!invoice) throw new Error("Imported invoice missing");
       if (review) {
         reviewedCount++;
-        if (pilot) pilotInvoiceId = invoice.id;
+        if (pilot && !batchPilot) pilotInvoiceId = invoice.id;
         continue;
       }
       if (!gateway) throw new Error("Invoice approval context missing");

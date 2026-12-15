@@ -10,6 +10,7 @@ import { comprobantes, clients, emissionSeriesClaims, issuedInvoices } from "@/l
 import type { Db } from "@/lib/db/types";
 import type { ArcaGateway, FECAEReq, IssueInvoiceResult } from "@/ports/arca-gateway";
 import { resolveEmissionEnvironment, assertGatewayEnvironment } from "./environment";
+import { selectedBatchBinding } from "./batch-pilot-config";
 import { assertReviewedPilotInput, admitReviewedPilotRequest } from "./production-pilot";
 import { acquireExpiredSeriesClaim, acquireSeriesClaim, finishSeriesClaim, ownsSeriesClaim, SERIES_LEASE_MS, seriesKey } from "./series-claim";
 import { arcaTimeouts } from "@/adapters/arca/timeouts";
@@ -36,6 +37,7 @@ export interface ComprobanteEmissionInput extends Omit<ComprobanteValidationInpu
   comprobanteAsociadoId?: string;
 }
 export interface ComprobanteEmissionDeps {
+  batchPilot?: { candidate: import("./production-batch-preflight").ProductionBatchCandidate; binding: string };
   db: Db;
   gateway: ArcaGateway;
   environment?: ComprobanteAmbiente | "production";
@@ -44,6 +46,7 @@ export interface ComprobanteEmissionDeps {
   beforeArca?: () => Promise<void>;
   /** Recheck the operator's environment at the queued issuance boundaries. */
   assertIssuanceEnvironment?: () => void;
+  verifyBatchBeforeDispatch?: () => Promise<void>;
   /** Fence durable request generation inside the fiscal reservation transaction. */
   beforeReserve?: (tx: Db) => Promise<void>;
   /** Override for tests/operations; production defaults to at least ten minutes. */
@@ -356,7 +359,11 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
   assertEmissionConfiguration(env);
   const configuredEnvironment = resolveEmissionEnvironment(env, deps.environment);
   assertGatewayEnvironment(deps.gateway, configuredEnvironment);
-  if (configuredEnvironment === "production") assertReviewedPilotInput(input, env);
+  if (configuredEnvironment === "production") {
+    assertReviewedPilotInput(input, env);
+    if (selectedBatchBinding(env) && (!deps.batchPilot || !deps.beforeReserve || !deps.verifyBatchBeforeDispatch))
+      throw new ComprobanteEmissionError("Falta la solicitud confirmada del lote.");
+  }
   const environment: ComprobanteAmbiente = configuredEnvironment === "production" ? "produccion" : configuredEnvironment;
   const now = deps.now ?? (() => new Date());
   tracePhase("validation");
@@ -467,6 +474,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
       if (configuredEnvironment === "production") admitReviewedPilotRequest(request, input, env);
       deps.assertIssuanceEnvironment?.();
       const result = await deps.gateway.issueInvoice(request, async () => {
+        await deps.verifyBatchBeforeDispatch?.();
         if (!await ownsSeriesClaim(deps.db, key, owner)) {
           throw new ComprobanteEmissionError("La reserva perdió el lock de la serie; requiere verificación manual.");
         }

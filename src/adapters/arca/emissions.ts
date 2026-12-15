@@ -1,3 +1,4 @@
+import { selectedBatchBinding } from "@/lib/emission/batch-pilot-config";
 import { resolveArcaEnvironment } from "@/lib/emission/environment";
 import { PILOT_ADMISSION_MESSAGE } from "@/lib/emission/production-pilot";
 
@@ -46,7 +47,7 @@ export function assertEmissionConfiguration(env: Record<string, string | undefin
   if (!readEmissionsEnabled(env)) throw new EmissionDisabledError();
   const environment = resolveArcaEnvironment(env);
   if (env.ARCA_ENV === undefined) throw new EmissionConfigurationError(EMISSION_HOMOLOGATION_REQUIRED_MESSAGE, "EMISSIONS_HOMOLOGATION_REQUIRED");
-  if (environment === "production" && (!env.ARCA_PRODUCTION_PILOT_INVOICE_ID || env.ARCA_PRODUCTION_PILOT_INVOICE_ID.trim() !== env.ARCA_PRODUCTION_PILOT_INVOICE_ID)) {
+  if (environment === "production" && !selectedBatchBinding(env) && (env.ARCA_PRODUCTION_BATCH_REVIEW === "true" || !!env.ARCA_PRODUCTION_BATCH_BINDING || !env.ARCA_PRODUCTION_PILOT_INVOICE_ID || env.ARCA_PRODUCTION_PILOT_INVOICE_ID.trim() !== env.ARCA_PRODUCTION_PILOT_INVOICE_ID)) {
     throw new EmissionConfigurationError(PILOT_ADMISSION_MESSAGE, "EMISSIONS_PILOT_REQUIRED");
   }
 }

@@ -48,7 +48,7 @@ type Rejection = "limits" | "environment" | "selection" | "approval" | "fiscal_s
 const positiveInteger = (n: number) => Number.isSafeInteger(n) && n > 0;
 const uuid = (s: string) => s === s.toLowerCase() && isUuid(s);
 
-/** Pure preflight for a future, explicitly authorized production batch.
+/** Pure preflight for an explicitly authorized production batch.
  * Inputs must come from server-owned records. Passing is not issuance admission. */
 export function checkProductionBatch(
   limits: ProductionBatchLimits | null,
