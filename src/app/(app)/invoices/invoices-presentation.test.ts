@@ -79,7 +79,7 @@ describe("invoice presentation server markup (not browser layout verification)",
   });
 
   it("separates historical records in a named keyboard scroll region without changing destinations", async () => {
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({}));
     expect(html).toMatch(/role="region" aria-label="Comprobantes históricos, solo lectura" tabindex="0"/);
     expect(html).toContain('scope="col"');
     expect(html).toContain('aria-label="Históricos, solo lectura"');

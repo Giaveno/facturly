@@ -17,9 +17,12 @@ import styles from "./invoices.module.css";
  */
 export const dynamic = "force-dynamic";
 
-export default async function InvoicesPage() {
+export default async function InvoicesPage({ searchParams }: {searchParams?: Promise<{historyPage?: string}>}) {
   const db = getDb();
-  const rows = await listIssuedInvoices(db);
+  const pageNumber = Number((await searchParams)?.historyPage);
+  const page = Number.isSafeInteger(pageNumber) && pageNumber > 0 && pageNumber <= 1_000_000 ? pageNumber : 1;
+  const history = await listIssuedInvoices(db, { limit:26, offset:(page-1)*25 });
+  const rows = history.slice(0,25);
   const approvedCount = await countApprovedComprobantes(db);
   const attempts = await listReservedAttempts(db);
   const originalTickets = await listComprobanteTickets(db);
@@ -28,8 +31,9 @@ export default async function InvoicesPage() {
   return (
     <main className={`page-content ${styles.page}`}>
       <div className={`page-heading ${styles.heading}`}><div><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount} comprobantes aprobados</span></div>
+      <Link className={styles.quiet} href="/reports">Historial de ventas, destinatarios y reportes</Link>
       <ComprobantesList originalTickets={originalTickets} originalBatches={originalBatches} />
-      {approvedCount === 0 && rows.length === 0 ? (
+      {page > 1 && !rows.length ? <Link href="/invoices">Volver al inicio del historial</Link> : approvedCount === 0 && rows.length === 0 ? (
         <div className="empty-state"><strong>Todavía no hay facturas emitidas.</strong><p>Las facturas aparecerán acá una vez que se hayan emitido.</p><Link className={styles.primary} href="/review">Ir a revisión<ArrowRight size={16} aria-hidden="true" /></Link></div>
       ) : rows.length > 0 ? (
         <section className="page-section historical-invoices" aria-label="Históricos, solo lectura"><h2>Históricos, solo lectura</h2><p>Comprobantes del flujo anterior. No se importan ni se reenvían a ARCA.</p><div className="table-wrap" role="region" aria-label="Comprobantes históricos, solo lectura" tabIndex={0}><table>
@@ -68,7 +72,13 @@ export default async function InvoicesPage() {
               </tr>
             ))}
           </tbody>
-        </table></div></section>
+        </table></div>
+        {(page > 1 || history.length > 25) && <nav className={styles.actionGroup} aria-label="Históricos">
+          {page > 1 && <Link href={"/invoices?historyPage=" + (page-1)}>Anterior</Link>}
+          Página {page}
+          {history.length > 25 && <Link href={"/invoices?historyPage=" + (page+1)}>Siguiente</Link>}
+        </nav>}
+        </section>
       ) : null}
       <ReservedAttempts rows={attempts} enabled={process.env.ARCA_ENV === "homologacion"} />
     </main>
