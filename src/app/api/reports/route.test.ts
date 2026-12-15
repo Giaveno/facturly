@@ -8,6 +8,7 @@ import { batches, clients, comprobantes, historyFiscalEvidence, invoices, issued
 import { reviewIdempotencyKey } from "@/lib/emission/review-emission-service";
 import { createTestDb } from "@/test-support/test-db";
 import { GET } from "./route";
+import { GET as exportSales } from "./sales/route";
 
 vi.mock("@/lib/auth/session", async original => ({
   ...await original<typeof import("@/lib/auth/session")>(), requireAccountantSession: vi.fn(),
@@ -73,6 +74,41 @@ beforeEach(() => {
   vi.mocked(getDb).mockReturnValue(database.db as unknown as ReturnType<typeof getDb>);
 });
 afterAll(async () => { await database?.close(); vi.unstubAllEnvs(); });
+
+it("restricts sales exports to authenticated production evidence in one batch", async () => {
+  const url = new Request("http://test/api/reports/sales?company=" + companyId + "&batch=" + batchId);
+  vi.mocked(requireAccountantSession).mockRejectedValueOnce(new UnauthorizedError());
+  expect((await exportSales(url)).status).toBe(401);
+  expect(getDb).not.toHaveBeenCalled();
+  const response = await exportSales(url);
+  expect(response.status).toBe(200);
+  const book = XLSX.read(await response.arrayBuffer());
+  const rows = XLSX.utils.sheet_to_json(book.Sheets.Detalle!);
+  expect(rows).toHaveLength(2);
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ Número:1, Moneda:"PES", Lote:"Ventas" }),
+    expect.objectContaining({ Número:22, Moneda:"DOL", Lote:"Ventas" }),
+  ]));
+});
+
+it("includes production credits associated with a batch sale in filtered totals", async () => {
+  const isolated = await createTestDb();
+  try {
+    const {db} = isolated;
+    const ids = await seedReports(db);
+    const [sale] = await db.select().from(comprobantes).where(eq(comprobantes.cbteNro, 1));
+    assert(sale);
+    await db.insert(comprobantes).values({...sale, id:undefined, idempotencyKey:"linked-credit", cbteTipo:8,
+      cbteNro:40, comprobanteAsociadoId:sale.id, cae:"71234567890127"});
+    vi.mocked(getDb).mockReturnValue(db as unknown as ReturnType<typeof getDb>);
+    const response = await exportSales(new Request("http://test/api/reports/sales?company=" + ids.companyId + "&batch=" + ids.batchId));
+    expect(response.status).toBe(200);
+    const book = XLSX.read(await response.arrayBuffer());
+    expect(XLSX.utils.sheet_to_json(book.Sheets.Resumen!)).toContainEqual(expect.objectContaining({Moneda:"PES",Tipo:"Total",Cantidad:2,Total:0}));
+  } finally {
+    await isolated.close();
+  }
+});
 
 it("validates scope and fails closed without a session", async () => {
   expect((await request("batchId=no")).status).toBe(400);
