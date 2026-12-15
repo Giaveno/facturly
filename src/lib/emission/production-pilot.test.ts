@@ -1,14 +1,16 @@
 import { afterEach, afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createTestDb } from "@/test-support/test-db";
-import { clients, batches, photos, ocrRows, invoices, comprobantes, emissionSeriesClaims, auditLog } from "@/lib/db/schema";
+import { clients, batches, photos, ocrRows, invoices, comprobantes, emissionSeriesClaims, auditLog, excelInvoiceRows, invoiceImportReceipts } from "@/lib/db/schema";
 import { materializeInvoice, markInvoiceReviewed, approveInvoice } from "@/lib/review/workflow";
 import { ArcaGatewayFake } from "@/adapters/arca/arca-gateway.fake";
 import { emitReviewedInvoice, reviewEmissionInput, recoverCanonicalSeries } from "./review-emission-service";
 import { emitComprobante, verifyComprobante } from "./comprobante-emission-service";
 import { eq } from "drizzle-orm";
 import { ArcaGatewayProd } from "@/adapters/arca/arca-gateway.prod";
-import { WsfeClient } from "@/adapters/arca/wsfe";
+import { buildFecaesolicitarEnvelope, WsfeClient } from "@/adapters/arca/wsfe";
 import { PadronA5Client } from "@/adapters/arca/padron";
+import { confirmInvoiceImport, previewInvoiceImport } from "@/lib/invoice-import/service";
+import { generateInvoiceTemplate } from "@/lib/invoice-import/template";
 
 let handle: Awaited<ReturnType<typeof createTestDb>>;
 const now = () => new Date("2026-10-29T12:00:00Z");
@@ -20,6 +22,8 @@ beforeEach(async () => {
   await handle.db.delete(emissionSeriesClaims);
   await handle.db.delete(auditLog);
   await handle.db.delete(invoices);
+  await handle.db.delete(excelInvoiceRows);
+  await handle.db.delete(invoiceImportReceipts);
   await handle.db.delete(ocrRows);
   await handle.db.delete(photos);
   await handle.db.delete(batches);
@@ -41,12 +45,52 @@ async function reviewed(condition: "monotributista" | "exento" = "monotributista
   return { db, gateway, invoice, env, now, clientId: company!.id };
 }
 
-it("passes a reviewed production reservation through the real adapter without changing represented emitter", async () => {
-  const deps = await reviewed();
+async function reviewedService() {
+  const db = handle.db;
+  const gateway = new ArcaGatewayFake(undefined, now);
+  const [client] = await db.insert(clients).values({ cuit: "20123456786", razonSocial: "Empresa de prueba", condicionIva: "monotributista", ptoVta: 2 }).returning();
+  const service = ["synthetic-service", "2026-10-29", "Consumidor final", "", "", "Servicio de diseño", 2, 1, "15000", "15000", "", "2026-10-01", "2026-10-29", "2026-11-03"];
+  const input = { clientId: client!.id, fileName: "synthetic.xlsx", environment: "production" as const };
+  const gatewayFactory = vi.fn(() => gateway);
+  const dependencies = { gateway: gatewayFactory, clock: now };
+  for (const rows of [[service, ["other", ...service.slice(1)]], [service.map((value, i) => i === 6 ? 3 : value)]]) {
+    const rejected = { ...input, bytes: generateInvoiceTemplate(rows) };
+    const preview = await previewInvoiceImport(db, rejected);
+    await expect(confirmInvoiceImport(db, { ...rejected, binding: preview.binding }, dependencies)).rejects.toMatchObject({ status: 422 });
+  }
+  expect(await db.select().from(invoices)).toEqual([]);
+  const uploaded = { ...input, bytes: generateInvoiceTemplate([service]) };
+  const { binding } = await previewInvoiceImport(db, uploaded);
+  const staged = await confirmInvoiceImport(db, { ...uploaded, binding }, dependencies);
+  const id = staged.pilotInvoiceId!;
+  expect(id).toBeTruthy();
+  expect(staged.approvedCount).toBe(0);
+  expect(await confirmInvoiceImport(db, { ...uploaded, binding }, dependencies)).toMatchObject({ pilotInvoiceId: id, repeated: true });
+  expect(gatewayFactory).not.toHaveBeenCalled();
+  const [invoice] = await db.select().from(invoices).where(eq(invoices.id, id));
+  expect(invoice).toMatchObject({ status: "REVIEWED", approvalSnapshot: null });
+  vi.stubEnv("ARCA_PRODUCTION_PILOT_INVOICE_ID", "");
+  await expect(approveInvoice(db, gateway, id, now, undefined, "production")).rejects.toMatchObject({ publicMessage: "El piloto productivo requiere el ticket revisado seleccionado." });
+  vi.stubEnv("ARCA_PRODUCTION_PILOT_INVOICE_ID", id);
+  await approveInvoice(db, gateway, id, now, undefined, "production");
+  expect(await db.select().from(comprobantes)).toEqual([]);
+  const env = { EMISSIONS_ENABLED: "true", ARCA_ENV: "production", ARCA_PRODUCTION_PILOT_INVOICE_ID: id };
+  return { db, invoice: invoice!, env, now };
+}
+
+it.each(["products", "services"] as const)("passes reviewed %s through the production adapter with a simulated provider", async concept => {
+  const deps = concept === "services" ? await reviewedService() : await reviewed();
   const transport = { async post(): Promise<string> { throw new Error("must not use transport"); } };
   const wsfe = new WsfeClient({ url: "offline", transport });
   vi.spyOn(wsfe, "ultimoAutorizado").mockResolvedValue(0);
-  const send = vi.spyOn(wsfe, "solicitar").mockImplementation(async (_auth, _req, before, sent) => {
+  const send = vi.spyOn(wsfe, "solicitar").mockImplementation(async (auth, request, before, sent) => {
+    if (concept === "services") {
+      expect(request).toMatchObject({ concepto: 2, serviceFrom: "2026-10-01", serviceTo: "2026-10-29", fchVtoPago: "2026-11-03" });
+      const envelope = buildFecaesolicitarEnvelope(auth, request);
+      expect(envelope).toContain("<ar:FchServDesde>20261001</ar:FchServDesde>");
+      expect(envelope).toContain("<ar:FchServHasta>20261029</ar:FchServHasta>");
+      expect(envelope).toContain("<ar:FchVtoPago>20261103</ar:FchVtoPago>");
+    }
     await before?.();
     sent?.();
     return { resultado: "A", cae: "12345678901234", caeFchVto: "2026-11-08", cbteNro: 1, observaciones: [], errors: [] };
@@ -57,7 +101,8 @@ it("passes a reviewed production reservation through the real adapter without ch
     environment: "production", emissionsEnabled: true, env: deps.env,
   });
   const result = await emitReviewedInvoice({ ...deps, gateway }, deps.invoice.id);
-  expect(result).toMatchObject({ estado: "aprobado", emitted: true, cbteNro: 1 });
+  expect(result).toMatchObject({ estado: "aprobado", emitted: true, cbteNro: 1, cae: "12345678901234" });
+  expect(await emitReviewedInvoice({ ...deps, gateway }, deps.invoice.id)).toMatchObject({ id: result.id, emitted: false });
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0]?.[0]).toMatchObject({ cuit: "20123456786", token: "offline-representative" });
 });

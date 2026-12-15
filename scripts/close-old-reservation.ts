@@ -1,3 +1,5 @@
+export {};
+
 /** Closes only the historical failed attempt; no ARCA call or fiscal-row deletion. */
 async function main() {
   process.loadEnvFile(".env");

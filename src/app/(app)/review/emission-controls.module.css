@@ -12,3 +12,7 @@
 .results summary { min-height: 24px; cursor: pointer; font-weight: 600; }
 .results ul { max-height: 14rem; overflow: auto; overscroll-behavior: contain; padding-inline-start: 1.5rem; }
 .results li { overflow-wrap: anywhere; }
+
+.controls > .context { flex-basis: 100%; font-variant-numeric: tabular-nums; }
+.progress { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.progress progress { flex: 1 1 120px; height: 8px; accent-color: #136448; }

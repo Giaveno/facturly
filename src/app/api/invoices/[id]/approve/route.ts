@@ -2,14 +2,18 @@ import { assertPilotApprovalSnapshot, PilotApprovalError } from "@/lib/emission/
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
-import { approveInvoice, InvoiceStateError } from "@/lib/review/workflow";
+import { approveInvoice, InvoiceStateError, loadInvoiceContext } from "@/lib/review/workflow";
 import { buildArcaGateway } from "@/lib/emission/gateway";
 import { isUuid } from "@/lib/upload/guard";
 import { isUnauthorizedError, requireAccountantSession } from "@/lib/auth/session";
 import { assertSameOrigin, isForbiddenOriginError } from "@/lib/auth/origin";
-import { parseApprovalSnapshot } from "@/domain/approval-snapshot";
+import { createApprovalSnapshot, matchesApprovalSnapshot, parseApprovalSnapshot } from "@/domain/approval-snapshot";
 import { resolveArcaEnvironment } from "@/lib/emission/environment";
 import { EmissionConfigurationError } from "@/adapters/arca/emissions";
+import { isValidCuit } from "@/domain/cuit";
+import { isVerifiedRecipientCondition } from "@/domain/review-fiscal-data";
+import { lookupVerifiedRecipientCondition } from "@/lib/review/recipient-condition";
+import { PadronLookupError } from "@/lib/padron/lookup";
 
 function errorJson(status: number, message: string, correlationId: string) {
   return NextResponse.json({ error: message, correlationId }, { status });
@@ -30,15 +34,43 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     throw err;
   }
   let expected;
-  try { const body = await req.json(); expected = parseApprovalSnapshot(body?.expected); }
+  let preview: boolean;
+  let recipientCondition: unknown;
+  try {
+    const body = await req.json();
+    expected = parseApprovalSnapshot(body?.expected);
+    preview = body?.preview === true;
+    recipientCondition = body?.recipientCondition;
+  }
   catch { return errorJson(400, "Se requiere confirmar los datos actuales del comprobante.", correlationId); }
   try {
     const environment = resolveArcaEnvironment(process.env);
+    if (preview) {
+      if (expected.recipientMode !== "identified" || !isValidCuit(expected.cuit)) return errorJson(400, "Se requiere un CUIT válido del destinatario.", correlationId);
+      const db = getDb();
+      const { invoice, row, client } = await loadInvoiceContext(db, id);
+      if (invoice.status !== "REVIEWED" || !matchesApprovalSnapshot(expected, createApprovalSnapshot(row, client, environment))) {
+        return errorJson(409, "El comprobante cambió. Actualizá los datos antes de consultar.", correlationId);
+      }
+      const condition = await lookupVerifiedRecipientCondition(db, expected.cuit);
+      if (condition === "unresolved") return errorJson(409, "ARCA no informó una condición de IVA verificable para el destinatario. Revisá los datos antes de aprobar.", correlationId);
+      return NextResponse.json({ recipientCondition: condition }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (environment === "production") assertPilotApprovalSnapshot(expected, process.env, id);
+    if (expected.recipientMode === "identified" && !isVerifiedRecipientCondition(recipientCondition)) {
+      return errorJson(409, "Consultá la condición de IVA del destinatario antes de aprobar.", correlationId);
+    }
     const db = getDb();
-    const approved = await approveInvoice(db, buildArcaGateway(db), id, undefined, expected, environment);
+    const gateway = buildArcaGateway(db);
+    const approved = expected.recipientMode === "identified" && isVerifiedRecipientCondition(recipientCondition)
+      ? await approveInvoice(db, gateway, id, undefined, expected, environment, { expected: recipientCondition, lookup: lookupVerifiedRecipientCondition })
+      : await approveInvoice(db, gateway, id, undefined, expected, environment);
     return NextResponse.json({ id: approved.id, status: approved.status });
   } catch (err) {
+    if (err instanceof PadronLookupError) {
+      const message = err.code === "cooldown" ? "Esperá 15 segundos antes de consultar otro CUIT." : "No se pudo verificar la condición de IVA en Padrón. Volvé a consultar.";
+      return errorJson(err.code === "cooldown" ? 429 : 409, message, correlationId);
+    }
     if (err instanceof PilotApprovalError) return errorJson(409, err.message, correlationId);
     if (err instanceof EmissionConfigurationError) {
       return NextResponse.json({ error: err.publicMessage, correlationId, code: err.code, status: "deshabilitada" }, { status: err.status });

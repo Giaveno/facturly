@@ -9,6 +9,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "simulate:abc": "vitest run --config vitest.offline.config.ts src/lib/invoice-import/simulation.test.ts",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "demo": "tsx scripts/demo.ts",

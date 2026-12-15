@@ -14,6 +14,22 @@ it("shows the production Factura C scope and Argentina approval date without cla
   for (const text of ["Producción", "Factura C (011)", "monotributista", "Consumidor Final", "PES", "20123456786", "Argentina", "no se consultó ARCA", "todavía no está asignado"]) expect(html).toContain(text);
   expect(html).not.toContain("Día UTC");
 });
+
+it.each([
+  ["ri", "ri", "Factura A (001)", false],
+  ["ri", "monotributista", "Factura A (001)", true],
+  ["ri", "exento", "Factura B (006)", false],
+  ["monotributista", "ri", "Factura C (011)", false],
+  ["exento", "monotributista", "Factura C (011)", false],
+] as const)("explains the verified %s → %s fiscal classification", (issuerCondition, recipientCondition, label, legend) => {
+  const html = renderToStaticMarkup(createElement(FiscalPreview, {
+    row: { ...row, issuerCondition, recipientMode: "identified", cuit: "30710145764", taxRate: issuerCondition === "ri" ? 21 : null },
+    environment: "homologacion", recipientCondition,
+  }));
+  expect(html).toContain(label);
+  expect(html).toContain("consultada en Padrón ARCA Homologación");
+  expect(html.includes("Ley 27.618")).toBe(legend);
+});
 it("preserves the homologation no-fiscal-validity warning", () => {
   const html = renderToStaticMarkup(createElement(FiscalPreview, { row, environment: "homologacion" }));
   expect(html).toContain("Homologación: sin validez fiscal"); expect(html).toContain("Factura C (011)");

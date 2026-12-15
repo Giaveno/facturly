@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { comprobantes, emissionRequestItems, emissionRequests, invoices, ocrRows, photos } from "@/lib/db/schema";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { comprobantes, emissionRequestItems, emissionRequests } from "@/lib/db/schema";
 import type { Db } from "@/lib/db/types";
+import { batchEmissionRows, pendingBatchRows, summarizeBatch } from "./batch-summary";
 import { lockBatch } from "@/lib/batches/batches";
 import { assertEmissionConfiguration } from "@/adapters/arca/emissions";
 import type { ArcaEnvironment } from "@/adapters/arca/constants";
@@ -77,7 +78,7 @@ export async function markEmissionAttemptFailed(db: Db, id: string, attempt: str
   ));
 }
 
-export async function createEmissionRequest(db: Db, id: string, selection: EmissionSelection, confirmedEnvironment: ArcaEnvironment, retry = false, env: Record<string, string | undefined> = process.env, expectedAttempt?: string) {
+export async function createEmissionRequest(db: Db, id: string, selection: EmissionSelection, confirmedEnvironment: ArcaEnvironment, retry = false, env: Record<string, string | undefined> = process.env, expectedAttempt?: string, batchBinding?: string) {
   if (!isUuid(id)) throw new EmissionRequestError(400, "Identificador de solicitud inválido.");
   if (retry && (!expectedAttempt || !isUuid(expectedAttempt))) throw new EmissionRequestError(400, "Se requiere el intento observado para reintentar.");
   assertConfirmedEmissionEnvironment(confirmedEnvironment, env);
@@ -119,19 +120,14 @@ export async function createEmissionRequest(db: Db, id: string, selection: Emiss
       assertEmissionSelectionAllowed(env, concurrent.invoiceIds);
       return;
     }
-    const rows = await tx.select({ invoiceId: invoices.id, status: invoices.status, fiscalState: comprobantes.estado }).from(ocrRows)
-      .innerJoin(photos, eq(ocrRows.photoId, photos.id)).leftJoin(invoices, eq(invoices.ocrRowId, ocrRows.id))
-      .leftJoin(comprobantes, and(eq(comprobantes.empresaId, invoices.clientId), eq(comprobantes.idempotencyKey, sql`replace(${reviewIdempotencyKey("{id}")}, '{id}', ${invoices.id}::text)`)))
-      .where(eq(photos.batchId, batchId));
-    const origins = (await listInvoiceOrigins(tx)).filter(row => row.batchId === batchId);
-    const known = new Set(rows.flatMap(row => row.invoiceId ? [row.invoiceId] : []));
-    for (const origin of origins) {
-      if (known.has(origin.invoiceId)) continue;
-      const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, origin.invoiceId));
-      const [result] = await tx.select().from(comprobantes).where(and(eq(comprobantes.empresaId, origin.clientId), eq(comprobantes.idempotencyKey, reviewIdempotencyKey(origin.invoiceId))));
-      if (invoice) rows.push({ invoiceId: invoice.id, status: invoice.status, fiscalState: result?.estado ?? null });
+    const rows = await batchEmissionRows(tx, batchId);
+    const selected = selection.invoiceId ? rows.filter(row => row.invoiceId === selection.invoiceId) : pendingBatchRows(rows);
+    if (selection.batchId && batchBinding !== undefined) {
+      const summary = summarizeBatch(rows);
+      if (!summary.amounts || summary.environment !== confirmedEnvironment || summary.binding !== batchBinding) {
+        throw new EmissionRequestError(409, "Cambió el lote. Actualizá el resumen y volvé a confirmar.");
+      }
     }
-    const selected = selection.invoiceId ? rows.filter(row => row.invoiceId === selection.invoiceId) : rows.filter(row => row.fiscalState !== "aprobado" && !["EMITTED", "REJECTED"].includes(row.status ?? "PENDING"));
     if (!selected.length) throw new EmissionRequestError(409, "No hay comprobantes pendientes de facturar en esta selección.");
     if (selected.some(row => row.status !== "APPROVED" || !row.invoiceId)) {
       throw new EmissionRequestError(409, selection.invoiceId ? "El comprobante todavía no está aprobado." : "El lote tiene comprobantes pendientes de aprobación.");

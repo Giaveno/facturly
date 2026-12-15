@@ -72,7 +72,14 @@ code { font-size: 11px; overflow-wrap: anywhere; }
 .breadcrumb strong { color: #5f565e; font-weight: 550; }
 .environment { display: flex; align-items: center; gap: 6px; color: #4a738b; background: #edf7fd; border: 1px solid #dcedf7; border-radius: 5px; padding: 6px 9px; font-size: 10px; font-weight: 550; white-space: nowrap; }
 .environment > span { width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: currentColor; }
-.environment.environment-production { background: #fff1f3; border-color: #f6d8df; color: #83213b; font-size: 11px; font-weight: 700; }
+.fiscal-status { display: flex; align-items: center; gap: 8px; }
+.billing-status { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border-radius: 5px; font-size: 11px; line-height: 1.25; font-weight: 650; border: 1px solid transparent; }
+.billing-status svg { flex-shrink: 0; }
+.billing-paused { background: #f5f5f8; border-color: #e5e4eb; color: #494454; }
+.billing-live { background: #b31031; color: white; }
+.billing-test { background: #edf7fd; color: #245878; }
+.billing-warning { background: #fff5da; color: #754200; }
+.environment.environment-production { background: #e9f8f1; border-color: #c4e8d7; color: #126043; font-size: 11px; font-weight: 700; }
 .icon-button { display: inline-grid; place-items: center; min-width: 34px; min-height: 34px; border: 1px solid transparent; border-radius: 7px; padding: 6px; background: transparent; color: #8f8490; }
 .icon-button:hover { background: #f1f5f9; color: var(--foreground); }
 .mobile-menu { display: none; }
@@ -179,6 +186,10 @@ p[role=alert], .error { color: var(--danger); }
   .app-main main { padding-block: 20px; }
   .app-main main .page-heading { margin-bottom: 18px; }
 }
+@media (max-width: 1100px) {
+  .fiscal-status { flex-direction: column; align-items: flex-end; gap: 3px; }
+  .fiscal-status > span { padding: 3px 7px; font-size: 11px; }
+}
 @media (max-width: 900px) {
   .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -186,9 +197,11 @@ p[role=alert], .error { color: var(--danger); }
   .sidebar { display: none; }
   .app-shell { padding-left: 0; }
   .mobile-menu { display: inline-grid; }
-  .topbar { height: 63px; padding: 0 17px; gap: 8px; }
+  .topbar { min-height: 63px; padding: 0 17px; height: auto; padding-block: 5px; gap: 8px; }
   .topbar-context { gap: 8px; }
-  .topbar-actions { gap: 7px; }
+  .topbar-actions { gap: 7px; flex-shrink: 0; max-width: 62%; }
+  .topbar-context .breadcrumb { min-width: 0; overflow-wrap: anywhere; }
+  .fiscal-status > span { font-size: 10px; max-width: 100%; }
   .topbar-user { display: none; }
   .breadcrumb { font-size: 11px; }
   .breadcrumb > span, .breadcrumb > svg { display: none; }

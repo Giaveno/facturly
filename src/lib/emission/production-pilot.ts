@@ -1,9 +1,16 @@
 import type { ComprobanteEmissionInput } from "./comprobante-emission-service";
 import type { ApprovalSnapshot } from "@/domain/approval-snapshot";
 import type { FECAEReq } from "@/ports/arca-gateway";
+import { serviceDateIssues } from "@/domain/comprobantes";
 
 export const PILOT_ADMISSION_MESSAGE = "El piloto productivo requiere el ticket revisado seleccionado.";
 export const PILOT_SCOPE_MESSAGE = "El piloto productivo solo admite Factura C, monotributista, ARS y consumidor final.";
+
+function assertPilotConcept(concept: number, date: string, from?: string, to?: string, due?: string) {
+  if (concept !== 1 && concept !== 2) throw new Error("El piloto productivo solo admite productos o servicios por separado.");
+  const [issue] = serviceDateIssues(concept, date, from, to, due);
+  if (issue) throw new Error(issue);
+}
 
 export class PilotApprovalError extends Error {}
 
@@ -29,7 +36,8 @@ export function assertReviewedPilotInput(input: ComprobanteEmissionInput, env: R
   const admission = reviewedInputs.get(input);
   if (!admission || admission.serialized !== JSON.stringify(input) || input.idempotencyKey !== `invoice:${admission.invoiceId}:approve`) throw new Error(PILOT_ADMISSION_MESSAGE);
   assertSelectedPilotInvoice(env, admission.invoiceId);
-  if (input.cbteTipo !== 11 || input.emisorCondicionIva !== "monotributista" || input.condicionIvaReceptor !== 5 || input.docTipo !== 99 || String(input.docNro) !== "0" || input.concepto !== 1 || input.comprobanteAsociadoId) throw new Error(PILOT_SCOPE_MESSAGE);
+  if (input.cbteTipo !== 11 || input.emisorCondicionIva !== "monotributista" || input.condicionIvaReceptor !== 5 || input.docTipo !== 99 || String(input.docNro) !== "0" || input.comprobanteAsociadoId) throw new Error(PILOT_SCOPE_MESSAGE);
+  assertPilotConcept(input.concepto, input.fecha, input.serviceFrom, input.serviceTo, input.paymentDue);
 }
 
 export function admitReviewedPilotRequest(req: FECAEReq, input: ComprobanteEmissionInput, env: Record<string, string | undefined>): void {
@@ -44,4 +52,5 @@ export function assertReviewedPilotRequest(req: FECAEReq, env: Record<string, st
   if (!admission || admission.serialized !== JSON.stringify(req)) throw new Error(PILOT_ADMISSION_MESSAGE);
   assertSelectedPilotInvoice(env, admission.invoiceId);
   if (req.cbteTipo !== 11 || req.moneda !== "PES" || req.cotizacion !== 1 || req.condicionIvaReceptorId !== 5 || req.receptorDocTipo !== 99 || req.receptorDocNro !== 0 || req.importeIva !== 0 || req.cbtesAsoc?.length) throw new Error(PILOT_SCOPE_MESSAGE);
+  assertPilotConcept(req.concepto ?? 1, req.fechaEmision, req.serviceFrom, req.serviceTo, req.paymentDue);
 }

@@ -1,4 +1,5 @@
-import { validateComprobante, ComprobanteValidationError } from "@/domain/comprobantes";
+import { validatedExcelDraft } from "@/lib/invoice-import/validated-draft";
+import { ComprobanteValidationError } from "@/domain/comprobantes";
 import { fiscalDate } from "@/domain/fiscal-date";
 import { loadExcelReviewSource, type ReviewSourceRow } from "@/lib/invoice-import/source";
 import { assertArcaDateWindow, ComprobanteEmissionError } from "@/lib/emission/comprobante-emission-service";
@@ -35,13 +36,18 @@ import {
   cbteTipo,
   type CondicionIVA,
 } from "@/domain/policy";
-import { buildReviewFiscalData } from "@/domain/review-fiscal-data";
+import { buildReviewFiscalData, type VerifiedRecipientCondition } from "@/domain/review-fiscal-data";
 import { isValidCuit } from "@/domain/cuit";
 import { writeAudit } from "@/lib/audit/audit";
 import type { Db } from "@/lib/db/types";
 import type { ArcaGateway } from "@/ports/arca-gateway";
 
 /** Thrown when a transition is illegal (e.g. approving a non-REVIEWED invoice). */
+export interface RecipientApprovalCheck {
+  expected: VerifiedRecipientCondition;
+  lookup: (db: Db, cuit: string) => Promise<VerifiedRecipientCondition | "unresolved">;
+}
+
 export class InvoiceStateError extends Error {
   /** Only fixed application-owned guidance may cross the HTTP boundary. */
   publicMessage?: string;
@@ -199,6 +205,7 @@ async function approveInvoiceLocked(
   clock: Clock = () => new Date(),
   expected?: ApprovalSnapshot,
   environment = resolveArcaEnvironment(process.env),
+  recipientCheck?: RecipientApprovalCheck,
 ): Promise<typeof invoices.$inferSelect> {
   const { invoice, row, client } = await loadInvoiceContext(db, invoiceId);
   if (environment === "production") {
@@ -247,7 +254,7 @@ async function approveInvoiceLocked(
 
   let condicion: CondicionIVA | "unresolved";
   if (payerCuit) {
-    try { condicion = await gateway.getIvaCondition(client.cuit, payerCuit); }
+    try { condicion = recipientCheck ? await recipientCheck.lookup(db, payerCuit) : await gateway.getIvaCondition(client.cuit, payerCuit); }
     catch {
       const error = new UnresolvedPayerConditionError(invoiceId,invoice.status,"approve","recipient IVA lookup failed");
       error.publicMessage = "No se pudo verificar la condición de IVA del CUIT en Padrón. La aprobación sigue bloqueada; vuelva a intentar la verificación.";
@@ -261,6 +268,11 @@ async function approveInvoiceLocked(
         `payer CUIT ${payerCuit} has no Padrón A5 condition — flag for review`,
       );
       error.publicMessage = "El CUIT no tiene una condición de IVA verificable en Padrón para este flujo. No se convirtió a Consumidor Final. Revise el CUIT o use otro sistema habilitado.";
+      throw error;
+    }
+    if (recipientCheck && condicion !== recipientCheck.expected) {
+      const error = new InvoiceStateError(invoiceId, invoice.status, "approve", "recipient IVA changed");
+      error.publicMessage = "Cambió la condición de IVA del destinatario. Volvé a consultar antes de aprobar.";
       throw error;
     }
     // DocTipo is the RECEPTOR DOCUMENT TYPE (80 = CUIT), NOT the IVA condition
@@ -277,27 +289,7 @@ async function approveInvoiceLocked(
   if (row.source) {
     if (client.condicionIva === "consumidorFinal") throw new InvoiceStateError(invoiceId, invoice.status, "approve", "invalid issuer condition");
     try {
-      validateComprobante({
-        emisorCuit: client.cuit,
-        emisorCondicionIva: client.condicionIva,
-        ambiente: environment === "production" ? "produccion" : "homologacion",
-        ptoVta: client.ptoVta,
-        cbteTipo: decision.cbteTipo,
-        concepto: fiscal.concepto,
-        fecha: today,
-        serviceFrom: fiscal.serviceFrom,
-        serviceTo: fiscal.serviceTo,
-        paymentDue: fiscal.paymentDue,
-        docTipo: fiscal.receptorDocTipo,
-        docNro: String(fiscal.receptorDocNro),
-        condicionIvaReceptor: fiscal.condicionIvaReceptorId ?? 0,
-        importeNetoCentavos: amounts.net,
-        importeIvaCentavos: amounts.iva,
-        importeTotalCentavos: amounts.total,
-        importeExentoCentavos: 0,
-        importeTributosCentavos: 0,
-        items: fiscal.items ?? [],
-      });
+      validatedExcelDraft({ ...client, condicionIva: client.condicionIva }, fiscal, today, environment);
     } catch (error) {
       if (!(error instanceof ComprobanteValidationError)) throw error;
       const stateError = new InvoiceStateError(invoiceId, invoice.status, "approve", error.message);
@@ -419,6 +411,7 @@ export async function approveConfirmedExcelLocked(
   id: string,
   clock: Clock,
   environment: "homologacion" | "production",
+  recipientCheck?: RecipientApprovalCheck,
 ) {
   const { invoice, row, client } = await loadInvoiceContext(db, id);
   if (!invoice.excelRowId || !row.source || invoice.status !== "PENDING") {
@@ -427,7 +420,7 @@ export async function approveConfirmedExcelLocked(
   assertReviewReady(id, row, client.condicionIva);
   const expected = createApprovalSnapshot(row, client, environment);
   await db.update(invoices).set({ status: "REVIEWED" }).where(eq(invoices.id, id));
-  const approved = await approveInvoiceLocked(db, gateway, id, clock, expected, environment);
+  const approved = await approveInvoiceLocked(db, gateway, id, clock, expected, environment, recipientCheck);
   await writeAudit(db, {
     actor: "accountant",
     action: "excel.confirmed",
@@ -438,8 +431,8 @@ export async function approveConfirmedExcelLocked(
 }
 export function materializeInvoice(db: Db,rowId: string) { return withRowLock(db,rowId,tx=>materializeInvoiceLocked(tx,rowId)); }
 export function markInvoiceReviewed(db: Db,id: string) { return withInvoiceLock(db,id,tx=>markInvoiceReviewedLocked(tx,id)); }
-export async function approveInvoice(db: Db,gateway: ArcaGateway,id: string,clock: Clock = ()=>new Date(),expected?: ApprovalSnapshot,environment = resolveArcaEnvironment(process.env)) {
- try { return await withInvoiceLock(db,id,tx=>approveInvoiceLocked(tx,gateway,id,clock,expected,environment)); }
+export async function approveInvoice(db: Db,gateway: ArcaGateway,id: string,clock: Clock = ()=>new Date(),expected?: ApprovalSnapshot,environment = resolveArcaEnvironment(process.env),recipientCheck?: RecipientApprovalCheck) {
+ try { return await withInvoiceLock(db,id,tx=>approveInvoiceLocked(tx,gateway,id,clock,expected,environment,recipientCheck)); }
  catch (error) {
   if (error instanceof UnresolvedPayerConditionError) {
    const [invoice] = await db.select({rowId:invoices.ocrRowId,excelRowId:invoices.excelRowId}).from(invoices).where(eq(invoices.id,id));

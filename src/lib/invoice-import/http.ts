@@ -1,3 +1,6 @@
+import { isVerifiedRecipientCondition, type VerifiedRecipientCondition } from "@/domain/review-fiscal-data";
+import { readEmissionsEnabled } from "@/adapters/arca/emissions";
+import { matchesPilotConfirmation } from "./pilot-rehearsal";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { assertSameOrigin, isForbiddenOriginError } from "@/lib/auth/origin";
@@ -34,8 +37,9 @@ export function isInvoiceImportSetupRequired(error: unknown): boolean {
   }
   return false;
 }
+const maxConditionsBytes = 40 * 1024;
 async function readForm(req: Request) {
-  const maximum = 5 * 1024 * 1024 + MAX_OVERRIDE_BYTES + MAX_SELECTION_BYTES + 16384;
+  const maximum = maxConditionsBytes + 5 * 1024 * 1024 + MAX_OVERRIDE_BYTES + MAX_SELECTION_BYTES + 16384;
   const contentType = req.headers.get("content-type") ?? "";
   if (!contentType.startsWith("multipart/form-data;")) throw new InvoiceImportError(400, "Seleccione un archivo XLSX.");
   if (Number(req.headers.get("content-length")) > maximum) throw new InvoiceImportError(413, "El archivo supera 5 MiB.");
@@ -61,6 +65,33 @@ async function readForm(req: Request) {
     ]);
   } finally { clearTimeout(timer); void reader.cancel().catch(() => {}); }
 }
+function streamPreview(req: Request, db: ReturnType<typeof getDb>, input: Parameters<typeof previewInvoiceImport>[1]) {
+  const scope = req.headers.get("X-Preview-Id");
+  if (!scope || !isUuid(scope)) throw new InvoiceImportError(400, "Vista previa inválida.");
+  const controller = new AbortController();
+  const signal = AbortSignal.any([req.signal, controller.signal]);
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(output) {
+      function send(value: unknown) {
+        if (!signal.aborted) output.enqueue(encoder.encode(JSON.stringify(value) + "\n"));
+      }
+      try {
+        const preview = await previewInvoiceImport(db, input, {
+          scope, signal, progress: (done, total) => send({ done, total }),
+        });
+        send({ preview });
+      } catch (error) {
+        send(await importFailure(error).json());
+      } finally {
+        if (!signal.aborted) output.close();
+      }
+    },
+    cancel() { controller.abort(); },
+  });
+  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "private, no-store, no-transform" } });
+}
+
 export async function invoiceImportHttp(req: Request, mode: "template" | "preview" | "confirm") {
   try {
     if (mode !== "template" && !req.headers.get("origin")) return importJson({ error: "Se requiere un origen válido." }, 403);
@@ -75,7 +106,10 @@ export async function invoiceImportHttp(req: Request, mode: "template" | "previe
       return new Response(Buffer.from(generateInvoiceTemplate()), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": "attachment; filename=plantilla-facturas.xlsx", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
     }
     const form = await readForm(req);
-    for (const key of form.keys()) if (!["file", "binding", "confirmed", "overrides", "selection"].includes(key) || form.getAll(key).length !== 1) throw new InvoiceImportError(400, "Campos de importación inválidos.");
+    const rehearsal = mode === "preview" && form.has("pilotCheck");
+    const allowed = rehearsal ? ["file", "overrides", "selection", "pilotCheck"]
+      : ["file", "binding", "confirmed", "overrides", "selection", "expectedConditions"];
+    for (const key of form.keys()) if (!allowed.includes(key) || form.getAll(key).length !== 1) throw new InvoiceImportError(400, "Campos de importación inválidos.");
     const file = form.get("file");
     if (!(file instanceof File) || !file.size || !file.name.toLowerCase().endsWith(".xlsx")) throw new InvoiceImportError(400, "Seleccione un archivo XLSX.");
     if (file.size > 5 * 1024 * 1024) throw new InvoiceImportError(413, "El archivo supera 5 MiB.");
@@ -92,14 +126,38 @@ export async function invoiceImportHttp(req: Request, mode: "template" | "previe
       try { selection = JSON.parse(selected); } catch { throw new InvoiceSelectionError(); }
     }
     const input = { clientId, bytes: new Uint8Array(await file.arrayBuffer()), fileName: file.name, environment: resolveArcaEnvironment(process.env), overrides, selection };
+    if (rehearsal) {
+      if (readEmissionsEnabled() || input.environment !== "production")
+        return importJson({ error: "El ensayo requiere Producción con la facturación desactivada." }, 409);
+      const raw = form.get("pilotCheck");
+      let check: unknown;
+      if (typeof raw !== "string" || raw.length > 1024) return importJson({ error: "Confirmación inválida." }, 400);
+      try { check = JSON.parse(raw); } catch { return importJson({ error: "Confirmación inválida." }, 400); }
+      // Rebuild from the file and fresh evidence, never from the preview cache.
+      const current = await previewInvoiceImport(db, input);
+      if (!matchesPilotConfirmation(current.pilot, check))
+        return importJson({ error: "La confirmación no coincide o el lote cambió. Volvé a validar la vista previa." }, 409);
+      return importJson({ simulationOnly: true, verified: true });
+    }
+    if (mode === "preview" && req.headers.get("accept") === "application/x-ndjson") return streamPreview(req, db, input);
     if (mode === "preview") return importJson(await previewInvoiceImport(db, input));
     const binding = form.get("binding");
     if (form.get("confirmed") !== "true" || typeof binding !== "string" || !/^[a-f0-9]{64}$/.test(binding)) throw new InvoiceImportError(400, "Confirme explícitamente la vista previa vigente.");
-    const result = await confirmInvoiceImport(db, { ...input, binding }, { gateway: async () => {
+    const raw = form.get("expectedConditions");
+    let expectedConditions: Record<string, VerifiedRecipientCondition> = {};
+    if (raw !== null) {
+      const invalid = new InvoiceImportError(400, "Condiciones de IVA inválidas. Genere una nueva vista previa.");
+      if (typeof raw !== "string" || Buffer.byteLength(raw) > maxConditionsBytes) throw invalid;
+      try { expectedConditions = JSON.parse(raw); } catch { throw invalid; }
+      if (!expectedConditions || typeof expectedConditions !== "object" || Array.isArray(expectedConditions) ||
+          Object.entries(expectedConditions).some(([cuit, condition]) => !/^\d{11}$/.test(cuit) || !isVerifiedRecipientCondition(condition))) throw invalid;
+    }
+    const result = await confirmInvoiceImport(db, { ...input, binding, expectedConditions }, { gateway: async () => {
       const { buildArcaGateway } = await import("@/lib/emission/gateway");
       return buildArcaGateway(db);
     } });
-    const readyHref = `/review?batch=${encodeURIComponent(result.receipt.batchId)}&status=ready`;
-    return importJson({ ...result, readyHref, reviewHref: readyHref, batchHref: `/batches` });
+    const readyHref = `/review?batch=${encodeURIComponent(result.receipt.batchId)}&status=${result.pilotInvoiceId ? "reviewed" : "ready"}`;
+    const reviewHref = result.hasReviewed ? `/review?batch=${encodeURIComponent(result.receipt.batchId)}&status=reviewed` : readyHref;
+    return importJson({ ...result, readyHref, reviewHref, batchHref: `/batches` });
   } catch (error) { return importFailure(error); }
 }

@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/types";
-import { clients, credentials, diagnosticIssuance, invoices, issuedInvoices } from "@/lib/db/schema";
+import { clients, credentials, issuedInvoices } from "@/lib/db/schema";
 import { DrizzleTaCacheStore } from "@/lib/db/ta-cache-store";
 import { decryptPrivateKey, deriveAesKey } from "@/lib/db/credentials";
 import { assertKeyMatchesCertificate, inspectCertificate } from "@/lib/credentials/pem";
@@ -10,21 +9,14 @@ import { WSAA_HOMOLOGACION_URL, WSFE_HOMOLOGACION_URL } from "@/adapters/arca/co
 import { createFetchTransport } from "@/adapters/arca/http";
 import { HOMOLOGACION_CALL_MS } from "@/adapters/arca/timeouts";
 import { createHomologacionCapture } from "@/adapters/arca/soap-diagnostics";
-import { WsfeClient, fecaReqToSolicitar, type WsfeAuth, type FecompConsultarResult } from "@/adapters/arca/wsfe";
-import { ArcaBusinessError } from "@/adapters/arca/errors";
+import { WsfeClient, type WsfeAuth, type FecompConsultarResult } from "@/adapters/arca/wsfe";
 import { ArcaQueryError } from "@/adapters/arca/query-diagnostics";
-import { buildFecaReq } from "@/lib/emission/emission-service";
-import { acquireSeriesClaim, finishSeriesClaim, ownsSeriesClaim, seriesKey } from "@/lib/emission/series-claim";
+import { finishSeriesClaim } from "@/lib/emission/series-claim";
 import { loadReservedInvoice } from "@/lib/invoices/reconciliation";
-import { loadInvoiceContext } from "@/lib/review/workflow";
-import { createApprovalSnapshot, matchesApprovalSnapshot, parseApprovalSnapshot } from "@/domain/approval-snapshot";
-import { assertRowEmittable } from "@/domain/emission";
+import { parseApprovalSnapshot } from "@/domain/approval-snapshot";
 import type { FECAEReq, IssueInvoiceResult } from "@/ports/arca-gateway";
 import { type DiagnosticReservation, type DiagnosticSession } from "./diagnostic";
 
-function sameRequest(a:FECAEReq,b:FECAEReq):boolean {
- return (Object.keys(b) as (keyof FECAEReq)[]).every(key=>key==="taxRate"?(a[key]??null)===(b[key]??null):a[key]===b[key]);
-}
 /** A read-only result is trusted only when every fiscal field matches the expected tuple. */
 export function matchConsultation(request:FECAEReq,e:FecompConsultarResult):IssueInvoiceResult|null {
  const pairs=[[e.cbteNro,request.cbteNro],[e.ptoVta,request.ptoVta],[e.cbteTipo,request.cbteTipo],[e.impTotalCentavos,request.importeTotal],[e.impNetoCentavos,request.importeNeto],[e.impIvaCentavos,request.importeIva],[e.moneda,request.moneda],[e.cotizacion,request.cotizacion],[e.docTipo,request.receptorDocTipo],[e.docNro,request.receptorDocNro],[e.fechaEmision,request.fechaEmision.replaceAll("-","")]];

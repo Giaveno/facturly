@@ -10,9 +10,9 @@ const snapshot: ApprovalSnapshot = {
   issuerCondition: "monotributista", ptoVta: 1, environment: "production",
 };
 const limits: ProductionBatchLimits = {
-  batchId, issuerCuit: snapshot.issuerCuit, pointOfSale: 1, maxInvoices: 500, maxInvoiceCents: 100, maxBatchCents: 50_000,
+  batchId, issuerCuit: snapshot.issuerCuit, pointOfSale: 1, maxInvoices: 10, maxInvoiceCents: 100, maxBatchCents: 1000,
 };
-const candidates: ProductionBatchCandidate[] = Array.from({ length: 500 }, (_, i) => ({
+const candidates: ProductionBatchCandidate[] = Array.from({ length: 10 }, (_, i) => ({
   invoiceId: id(i + 1), batchId, status: "APPROVED", storedApproval: { ...snapshot, rowId: id(i + 1000) },
   currentApproval: { ...snapshot, rowId: id(i + 1000) }, receiptType: 11, currency: "PES", exchangeRate: 1, concept: 1, totalCents: 100,
 }));
@@ -21,8 +21,8 @@ if (!first || !second) throw new Error("Expected at least two synthetic rows");
 const selected = candidates.map(row => row.invoiceId);
 
 describe("offline production batch preflight (not issuance admission)", () => {
-  it("accepts the exact 500 synthetic approvals at all three limits, regardless of query ordering", () => {
-    expect(checkProductionBatch(limits, "production", batchId, selected, [...candidates].reverse())).toEqual({ ok: true, totalCents: 50_000 });
+  it("accepts the exact 10 synthetic approvals at all three limits, regardless of query ordering", () => {
+    expect(checkProductionBatch(limits, "production", batchId, selected, [...candidates].reverse())).toEqual({ ok: true, totalCents: 1000 });
   });
 
   it.each([null, { ...limits, maxInvoiceCents: 0 }, { ...limits, maxInvoices: 1001 }, { ...limits, issuerCuit: "30000000008" }])(
@@ -67,8 +67,35 @@ describe("offline production batch preflight (not issuance admission)", () => {
 
   it("rejects any count, individual amount or total that exceeds the configured limits", () => {
     for (const [policy, reason] of [
-      [{ ...limits, maxInvoices: 499 }, "batch_limit"], [{ ...limits, maxBatchCents: 49_999 }, "batch_limit"],
+      [{ ...limits, maxInvoices: 9 }, "batch_limit"], [{ ...limits, maxBatchCents: 999 }, "batch_limit"],
       [{ ...limits, maxInvoiceCents: 99 }, "invoice_limit"],
     ] as const) expect(checkProductionBatch(policy, "production", batchId, selected, candidates)).toEqual({ ok: false, reason });
+  });
+});
+
+describe("A/B/C pilot guard", () => {
+  it("matches each receipt to verified IVA and the issuer, including the service dates", () => {
+    const a: ApprovalSnapshot = { ...snapshot, issuerCondition: "ri", taxRate: 21, recipientMode: "identified", cuit: "20123456786" };
+    const b: ApprovalSnapshot = { ...snapshot, rowId: id(72), issuerCondition: "ri", taxRate: 10.5 };
+    const saleA: ProductionBatchCandidate = { ...first, storedApproval: a, currentApproval: a, receiptType: 1, verifiedRecipient: "ri" };
+    const saleB: ProductionBatchCandidate = { ...second, storedApproval: b, currentApproval: b, receiptType: 6, concept: 2,
+      serviceFrom: b.date, serviceTo: b.date, paymentDue: b.date };
+    const check = (left: ProductionBatchCandidate, right: ProductionBatchCandidate) =>
+      checkProductionBatch(limits, "production", batchId, selected.slice(0, 2), [left, right]);
+    expect(check(saleA, saleB)).toEqual({ ok: true, totalCents: 200 });
+    expect(check({ ...saleA, verifiedRecipient: "monotributista" }, saleB).ok).toBe(true);
+    expect(check({ ...saleA, verifiedRecipient: "exento" }, saleB).ok).toBe(false);
+    expect(check({ ...saleA, verifiedRecipient: undefined }, saleB).ok).toBe(false);
+    expect(check(saleA, { ...saleB, paymentDue: undefined }).ok).toBe(false);
+    expect(check(saleA, second).ok).toBe(false);
+    expect(check(saleA, { ...saleA, invoiceId: second.invoiceId }).ok).toBe(false);
+  });
+
+  it("does not allow a wider policy or the previous 500-row exercise to override the pilot caps", () => {
+    for (const patch of [{ maxInvoices: 500 }, { maxInvoiceCents: 10000001, maxBatchCents: 50000000 },
+      { maxBatchCents: 50000001 }, { pointOfSale: 100000 }]) {
+      expect(checkProductionBatch({ ...limits, ...patch }, "production", batchId, selected, candidates))
+        .toEqual({ ok: false, reason: "limits" });
+    }
   });
 });

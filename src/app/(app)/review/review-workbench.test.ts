@@ -39,7 +39,7 @@ describe("review workbench server markup (not browser verification)",()=>{
   expect(html).toContain("solo referencia, no receptor fiscal");expect(html).toContain("Solo productos");expect(html).not.toContain("\\u00");
  });
  it("explains identified verification and blocks RI without a selected taxable rate",()=>{
-  const html=render([{...row,taxRate:null}]);expect(html).toContain("Facturar a un CUIT");expect(html).toContain("se clasifica en Padrón al aprobar");
+  const html=render([{...row,taxRate:null}]);expect(html).toContain("Facturar a un CUIT");expect(html).toContain("en Padrón antes de aprobar");
   expect(html).toMatch(/<button[^>]*disabled[^>]*>Confirmar revisión<\/button>/);
  });
  it.each(["CONFIDENT","BLOCKED","CORRECTED"])("%s requires explicit review with no numerical certainty or exceptional warning",status=>{
@@ -98,12 +98,12 @@ describe("reviewed fiscal details", () => {
  it("does not invent registry values or show a preview before review", () => {
   expect(render([row])).not.toContain("Detalle completo para facturar");
   const html=render([{...row, invoiceStatus:"REVIEWED"}],row.rowId);
-  expect(html).toContain("Pendiente de verificar en Padr\u00f3n al aprobar");
+  expect(html).toContain("Pendiente de verificar en Padr\u00f3n antes de aprobar");
   expect(html).not.toContain("Factura B (006)");
  });
- it("shows a C invoice without IVA for an exempt issuer", () => {
+ it("shows the exempt issuer's IVA treatment while waiting for the identified recipient", () => {
   const html=render([{...row, invoiceStatus:"REVIEWED", issuerCondition:"exento", taxRate:null}],row.rowId);
-  expect(html).toContain("Factura C (011)"); expect(html).toContain("sin IVA");
-  expect(html).toContain("Pendiente de verificar en Padr\u00f3n al aprobar");
+  expect(html).not.toContain("Factura C (011)"); expect(html).toContain("sin IVA");
+  expect(html).toContain("Pendiente de verificar en Padr\u00f3n antes de aprobar");
  });
 });
