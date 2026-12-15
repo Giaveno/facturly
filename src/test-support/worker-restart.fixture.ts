@@ -6,8 +6,8 @@ import { basename, join } from "node:path";
 import { asc } from "drizzle-orm";
 import { ArcaGatewayFake } from "@/adapters/arca/arca-gateway.fake";
 import { clients, comprobantes, emissionSeriesClaims } from "@/lib/db/schema";
-import { recoverSeriesClaim, SERIES_BLOCKED_MESSAGE } from "@/lib/emission/comprobante-emission-service";
-import { createEmissionRequest, executeEmissionRequest, getEmissionRequest, markEmissionAttemptFailed } from "@/lib/emission/request-emission";
+import { recoverBatch } from "@/lib/emission/recover-batch";
+import { createEmissionRequest, executeEmissionRequest, getEmissionRequest } from "@/lib/emission/request-emission";
 import { confirmInvoiceImport, previewInvoiceImport } from "@/lib/invoice-import/service";
 import { generateInvoiceTemplate } from "@/lib/invoice-import/template";
 import type { ArcaGateway, FECAEReq, IssueInvoiceResult } from "@/ports/arca-gateway";
@@ -96,24 +96,33 @@ async function run() {
     const lostCae = accepted[1]?.result.cae;
     assert(lostCae);
     await assert.rejects(retryOriginal(), { status: 409, message: /sigue programada/ });
-    // Synthetic stand-in for Inngest reporting exhausted retries after the crash.
-    await markEmissionAttemptFailed(db, batch.id, batch.attempt);
-    await assert.rejects(retryOriginal(), { status: 409, message: /pendientes de conciliación/ });
-
     const [claim] = await db.select().from(emissionSeriesClaims);
     assert(claim?.owner);
-    const recovery = { key: claim.seriesKey, environment: env.ARCA_ENV, emisorCuit: cuit, ptoVta: pending.ptoVta, cbteTipo: pending.cbteTipo };
-    // Only recovery needs a simulated clock; normal dispatch uses real lease time.
-    const recoverAt = (time: number) => recoverSeriesClaim({ ...deps, now: () => new Date(time) }, recovery);
-    await assert.rejects(recoverAt(claim.leaseExpiresAtMs - 1), { message: SERIES_BLOCKED_MESSAGE });
+    const paused = { ...env, EMISSIONS_ENABLED: "false" };
+    const recoverAt = (time: number, attempt: string) => recoverBatch({
+      db, gateway: () => gateway, env: paused, now: () => new Date(time),
+    }, { requestId: batch.id, attempt, batchId: batch.batchId, environment: env.ARCA_ENV });
+    await assert.rejects(recoverAt(claim.leaseExpiresAtMs - 1, batch.attempt), { status: 409 });
+    const disconnected = { ...gateway, consultInvoice: async () => { throw new Error("offline"); } };
+    assert.deepEqual(await recoverBatch({
+      db, gateway: () => disconnected, env: paused, now: () => new Date(claim.leaseExpiresAtMs + 1),
+    }, { requestId: batch.id, attempt: batch.attempt, batchId: batch.batchId, environment: env.ARCA_ENV }),
+      { pending: 4, unresolved: 1, recovered: 0, rejected: 0 });
     assert.deepEqual(calls, []);
-
-    await recoverAt(claim.leaseExpiresAtMs + 1);
+    const waiting = await getEmissionRequest(db, batch.id);
+    assert(waiting && waiting.retryState === "reconcile");
+    await assert.rejects(executeEmissionRequest(deps, batch.id, batch.attempt), { status: 409 });
+    await assert.rejects(retryOriginal(), { status: 409 });
+    assert.deepEqual(await recoverAt(claim.leaseExpiresAtMs + 900_000, waiting.attempt),
+      { pending: 4, unresolved: 0, recovered: 1, rejected: 0 });
     assert.deepEqual(calls, ["consult:2"]);
     const recovered = (await fiscalRows())[1];
     assert(recovered && recovered.id === pending.id && recovered.estado === "aprobado" && recovered.cae === lostCae);
 
-    const retry = await retryOriginal();
+    const stopped = await getEmissionRequest(db, batch.id);
+    assert(stopped && stopped.retryState === "retry");
+    assert.deepEqual(stopped.invoiceIds, original.invoiceIds);
+    const retry = await createEmissionRequest(db, batch.id, { batchId: batch.batchId }, env.ARCA_ENV, true, env, stopped.attempt);
     assert.notEqual(retry.attempt, batch.attempt);
     const outcomes = await executeEmissionRequest(deps, batch.id, retry.attempt);
     assert.deepEqual(outcomes.map(outcome => outcome.outcome),

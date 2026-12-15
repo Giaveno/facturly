@@ -9,17 +9,25 @@ import styles from "./import-form.module.css";
 import { AppSelect } from "@/components/ui/app-select";
 import { Button } from "@/components/ui/button";
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell, TableCaption } from "@/components/ui/table";
+import { ivaConditionLabels } from "@/domain/review-fiscal-data";
 import type { previewInvoiceImport } from "@/lib/invoice-import/service";
 import type { EditableInvoiceField, InvoiceEditableDraft, InvoiceImportIssue, InvoiceOverrides, InvoiceSelection } from "@/lib/invoice-import/contract";
 import { RowValues } from "./row-editor";
 import { editableDrafts, updateOverrides, excludeRow, includedDrafts } from "./preview-state";
+import { flushSync } from "react-dom";
+import { RegistryProgress, readPreview, type ReportProgress } from "./registry-progress";
 import { SalesPreviewDialog } from "./sales-preview-dialog";
 
+const filters = {
+  all: "Todas", issues: "Solo problemas", ready: "Listas", review: "A revisión",
+  error: "Con errores", matched: "Ya registradas", emitted: "Ya facturadas", mismatch: "Nombre distinto",
+};
+type Filter = keyof typeof filters;
 interface ImportClient { id: string; razonSocial: string; cuit: string }
 type Preview = Awaited<ReturnType<typeof previewInvoiceImport>>;
 const emptyOverrides = (): InvoiceOverrides => ({ version: 1, rows: [] });
 const emptySelection = (): InvoiceSelection => ({ version: 1, excludedRows: [] });
-export default function ImportForm({ clients, initialClientId }: { clients: ImportClient[]; initialClientId?: string | string[] }) {
+export default function ImportForm({ clients, initialClientId, productionPilot = false, consultationOnly = false }: { clients: ImportClient[]; initialClientId?: string | string[]; productionPilot?: boolean; consultationOnly?: boolean }) {
   const company = useCompanyContext();
   const initialPreference: CompanyPreference = initialClientId === undefined ? { kind: "absent" } : typeof initialClientId === "string" && initialClientId ? { kind: "identity", id: initialClientId } : { kind: "invalid" };
   const desiredClientId = resolveCompanyPreference(company?.preference ?? initialPreference, clients);
@@ -28,9 +36,15 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
   const previewTable = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const progress = useRef<ReportProgress>(null);
+  const previewId = useRef("");
+  const [autoNames, setAutoNames] = useState(new Map<number, string>());
+  const activeRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRequest.current?.abort(), []);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [reviewHref, setReviewHref] = useState("");
+  const [destination, setDestination] = useState<{ href: string; review: boolean } | null>(null);
   const [overrides, setOverrides] = useState<InvoiceOverrides>(emptyOverrides);
   const [selection, setSelection] = useState<InvoiceSelection>(emptySelection);
   const [validated, setValidated] = useState(false);
@@ -42,17 +56,47 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
   const drafts = editableDrafts(preview?.originalDrafts ?? preview?.drafts ?? [], overrides);
   const included = includedDrafts(drafts, selection);
   const includedRows = preview?.rows.filter(row => !selection.excludedRows.includes(row.row)) ?? [];
-  const currentErrors = preview?.errors.filter(error => error.row === null || !selection.excludedRows.includes(error.row)) ?? [];
-  const valid = !!preview && validated && !editing && included.length > 0 && includedRows.length === included.length && currentErrors.length === 0 && !includedRows.some(row => row.disposition === "conflict");
+  const previewRowsByNumber = new Map(preview?.rows.map(row => [row.row, row]));
+  const currentErrors = [...preview?.errors ?? [], ...preview?.dateIssues ?? []]
+    .filter(error => error.row === null || !selection.excludedRows.includes(error.row));
+  const byRow = new Map<number, InvoiceImportIssue[]>();
+  for (const issue of [...currentErrors, ...failures]) {
+    if (issue.row !== null) byRow.set(issue.row, [...byRow.get(issue.row) ?? [], issue]);
+  }
+  const counts = { all: included.length, issues: 0, error: 0, matched: 0, emitted: 0, review: 0, ready: 0, mismatch: 0 };
+  const failedCuits = new Set<string>();
+  const visible = included.filter(draft => {
+    const row = previewRowsByNumber.get(draft.row);
+    const report = preview?.registry?.[draft.row];
+    if (report?.problem) failedCuits.add(draft.recipientCuit.replace(/[ -]/g, ""));
+    const group = byRow.has(draft.row) || !row || row.disposition === "conflict" ? "error"
+      : row.disposition === "matched" ? (row.emitted ? "emitted" : "matched")
+      : report?.problem ? "review" : report?.mismatch ? "mismatch" : "ready";
+    const problem = group === "error" || group === "review" || group === "mismatch" || !!report?.mismatch;
+    counts[group]++;
+    if (report?.mismatch && group !== "mismatch") counts.mismatch++;
+    if (problem) counts.issues++;
+    return filter === "all" || filter === group || (filter === "issues" && problem) || (filter === "mismatch" && report?.mismatch);
+  });
+  const pilotSelection = !productionPilot || (includedRows.length === 1 && includedRows[0]?.concept === 2 && includedRows[0].recipientMode === "consumer_final");
+  const valid = !consultationOnly && !!preview && validated && !editing && included.length > 0 && includedRows.length === included.length && currentErrors.length === 0 && pilotSelection && !includedRows.some(row => row.disposition === "conflict");
+  const identified = includedRows.filter(row => row.recipientMode === "identified" && row.disposition === "new");
+  const reviewCount = identified.filter(row => !preview?.expectedConditions[row.recipientCuit]).length;
   const total = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(includedRows.reduce((sum, row) => sum + row.totalCentavos, 0) / 100);
   const issues = failures.length ? failures : currentErrors;
   const includedRowNumbers = new Set(included.map(row => row.row));
   const issueCount = issues.length + Number(!!message && !!preview);
-  const canRetry = !validated && !busy && !editing && included.length > 0;
-  const status = busy ? (requestMode.current === "confirm" ? "Aprobando…" : "Validando cambios…")
-    : issueCount ? `${issueCount} ${issueCount === 1 ? "problema" : "problemas"}` : included.length ? "Aprobar no emite." : "No hay filas incluidas.";
+  const canRetry = (!validated || failedCuits.size > 0) && !busy && !editing && included.length > 0;
+  const status = busy ? (requestMode.current === "confirm" ? "Confirmando…" : "Validando cambios…")
+    : issueCount ? `${issueCount} ${issueCount === 1 ? "problema" : "problemas"}`
+      : validated && identified.length ? `${identified.length - reviewCount} con IVA verificado · ${reviewCount} para Revisión`
+        : included.length ? "Aprobar no emite." : "No hay filas incluidas.";
   const reset = useCallback(() => {
-    requestVersion.current++; pending.current = false; setBusy(false); setPreview(null); setOverrides(emptyOverrides()); setSelection(emptySelection()); setValidated(false); setEditing(false); setFailures([]); setReviewHref(""); setMessage("");
+    activeRequest.current?.abort();
+    previewId.current = "";
+    setAutoNames(new Map());
+    setFilter("all");
+    requestVersion.current++; pending.current = false; setBusy(false); setPreview(null); setOverrides(emptyOverrides()); setSelection(emptySelection()); setValidated(false); setEditing(false); setFailures([]); setDestination(null); setMessage("");
   }, []);
   const clearTemporary = useCallback(() => {
     reset(); setFile(null);
@@ -68,7 +112,15 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
   function change(draft: InvoiceEditableDraft, field: EditableInvoiceField, value: string) {
     if (pending.current) return;
     if (draft[field] === value) return;
-    const nextOverrides = updateOverrides(overrides, draft, field, value);
+    let nextOverrides = updateOverrides(overrides, draft, field, value);
+    if (field === "recipientCuit" && autoNames.get(draft.row) === draft.recipientName) {
+      nextOverrides = updateOverrides(nextOverrides, draft, "recipientName", "");
+    }
+    if (field === "recipientName" || field === "recipientCuit") {
+      const remaining = new Map(autoNames);
+      remaining.delete(draft.row);
+      setAutoNames(remaining);
+    }
     setValidated(false); setOverrides(nextOverrides); setFailures([]); setMessage("");
     return submit("preview", selection, nextOverrides);
   }
@@ -85,14 +137,25 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
     const version = ++requestVersion.current;
     const payload = JSON.stringify(nextOverrides);
     pending.current = true;
-    setBusy(true); setValidated(false); setMessage(""); setReviewHref(""); setFailures([]);
+    setBusy(true); setValidated(false); setMessage(""); setDestination(null); setFailures([]);
     try {
       const data = new FormData();
+      const headers = new Headers();
+      if (mode === "preview") {
+        previewId.current ||= crypto.randomUUID();
+        headers.set("Accept", "application/x-ndjson");
+        headers.set("X-Preview-Id", previewId.current);
+        activeRequest.current = new AbortController();
+      }
       data.append("file", file);
       data.append("overrides", payload);
       data.append("selection", JSON.stringify(nextSelection));
-      if (mode === "confirm" && preview) { data.append("binding", preview.binding); data.append("confirmed", "true"); }
-      const response = await fetch(`/api/invoice-import/${mode}?clientId=${encodeURIComponent(clientId)}`, { method: "POST", body: data });
+      if (mode === "confirm" && preview) {
+        data.append("binding", preview.binding);
+        data.append("expectedConditions", JSON.stringify(preview.expectedConditions));
+        data.append("confirmed", "true");
+      }
+      const response = await fetch(`/api/invoice-import/${mode}?clientId=${encodeURIComponent(clientId)}`, { method: "POST", body: data, headers, signal: mode === "preview" ? activeRequest.current?.signal : undefined });
       if (!response.ok) {
         const failure: { error?: string; errors?: InvoiceImportIssue[] } = await response.json();
         if (version !== requestVersion.current) return;
@@ -101,15 +164,32 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
         return;
       }
       if (mode === "preview") {
-        const result: Preview = await response.json();
+        const result = await readPreview(response, value => {
+          if (version === requestVersion.current) progress.current?.(value);
+        });
+        if ("error" in result) {
+          if (version === requestVersion.current) setMessage(result.error);
+          return;
+        }
         if (version !== requestVersion.current) return;
+        setAutoNames(previous => {
+          const names = new Map(previous);
+          for (const row of result.filled ?? []) {
+            const name = result.registry[row]?.name;
+            if (name) names.set(row, name);
+          }
+          return names;
+        });
         setPreview(result); setOverrides(result.overrides); setSelection(result.selection); setValidated(true);
       } else {
-        const result: { readyHref: string; approvedCount: number; repeated: boolean; receipt: { matchedCount: number } } = await response.json();
+        const result: { reviewHref: string; approvedCount: number; reviewedCount: number; hasReviewed: boolean; repeated: boolean; pilotInvoiceId?: string; receipt: { matchedCount: number } } = await response.json();
         if (version !== requestVersion.current) return;
-        setReviewHref(result.readyHref);
-        setMessage(`Importación confirmada: ${result.approvedCount} factura(s) aprobada(s) para emitir · ${result.receipt.matchedCount} ya registrada(s), sin modificar ni reaprobar.${result.repeated ? " Importación repetida: 0 nuevas aprobaciones." : ""}`);
+        setDestination({ href: result.reviewHref, review: !!result.pilotInvoiceId || result.hasReviewed });
+        setMessage(result.pilotInvoiceId
+          ? `Factura de servicios guardada en Revisión. Identificador para el piloto: ${result.pilotInvoiceId}.`
+          : `Importación confirmada: ${result.approvedCount} aprobadas para emitir · ${result.reviewedCount} guardadas para verificar el IVA en Revisión · ${result.receipt.matchedCount} ya registradas.${result.repeated ? " Importación repetida." : ""}`);
         setFile(null);
+        setFilter("all"); setAutoNames(new Map()); previewId.current = "";
         if (fileInput.current) fileInput.current.value = "";
         setPreview(null); setOverrides(emptyOverrides()); setSelection(emptySelection());
       }
@@ -118,6 +198,7 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
   }
   function previewSubmit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); void submit("preview"); }
   function goToIssueRow(row: number, disclosure: HTMLDetailsElement | null) {
+    if (filter !== "all") flushSync(() => setFilter("all"));
     const target = previewTable.current?.querySelector<HTMLElement>(`[data-import-row="${row}"]`);
     if (!target) return;
     if (disclosure) disclosure.open = false;
@@ -126,7 +207,7 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
   }
   return <main className={`page-content ${styles.page}`}>
     <div className={`page-heading ${styles.heading}`}><div><h1>Importar ventas desde Excel</h1><p className="lede">Una fila, una factura. Prepará tus ventas sin volver a cargarlas a mano.</p></div><Link className={styles.quiet} href={company?.href("/") ?? "/"}><ArrowLeft size={16} aria-hidden="true" />Volver a cargas</Link></div>
-    <ol className={styles.steps} aria-label="Etapas de la importación"><li aria-current="step"><i>1</i>Preparar archivo</li><li><i>2</i>Revisar vista previa</li><li><i>3</i>Confirmar y aprobar</li></ol>
+    <ol className={styles.steps} aria-label="Etapas de la importación"><li aria-current="step"><i>1</i>Preparar archivo</li><li><i>2</i>Revisar vista previa</li><li><i>3</i>{consultationOnly ? "Verificar datos" : productionPilot ? "Guardar para revisión" : "Confirmar y aprobar"}</li></ol>
     <aside className={styles.historyCompact}><span>Los comprobantes ya facturados en ARCA se importan desde el detalle de la empresa.</span><Link href={company?.href("/clients") ?? "/clients"}>Ir a empresas</Link></aside>
     <div className={styles.workbench}>
       <form className={styles.controls} onSubmit={previewSubmit} aria-busy={busy} aria-label="Controles de importación">
@@ -137,15 +218,16 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
           <p className={styles.fileName}>{file?.name ?? "Ningún archivo seleccionado"}</p>
           <details className={styles.help}><summary>Reglas de la plantilla</summary><p>Una fila por factura, un ítem por fila. Una hoja, sin fórmulas ni enlaces externos. No se utiliza OCR ni inteligencia artificial. Conserve referencias externas estables para evitar duplicados. Cantidad vacía equivale a 1. Para servicios complete Servicio desde, Servicio hasta y Vencimiento de pago. La columna Fecha es la fecha fiscal solicitada, no se reemplaza por la fecha de aprobación.</p></details>
         </section>
-        <div className={styles.formFooter}><Button type="submit" aria-busy={busy} disabled={busy || !clientId || !file || editing}>Generar vista previa<ArrowRight size={16} aria-hidden="true" /></Button></div>
+        <div className={styles.formFooter}>{busy && !preview && <RegistryProgress ref={progress} />}<Button type="submit" aria-busy={busy} disabled={busy || !clientId || !file || editing}>{busy && requestMode.current === "preview" ? "Validando Excel y consultando Padrón…" : "Generar vista previa"}<ArrowRight size={16} aria-hidden="true" /></Button></div>
       </form>
-      <aside className={styles.aside}><h3>Ventas nuevas, listas para emitir</h3><p>Esta importación crea registros aprobados. El envío fiscal se realiza después, desde pendientes de emitir.</p><ul><li><FileCheck2 size={15} aria-hidden="true" />Cada fila representa una factura con un único ítem.</li><li><ShieldCheck size={15} aria-hidden="true" />La referencia externa evita repetir una venta.</li><li><SquarePen size={15} aria-hidden="true" />Corregí los datos o excluí filas en la vista previa.</li></ul><div className={styles.history}><Download size={19} aria-hidden="true" /><div><strong>¿Ya fueron facturadas en ARCA?</strong><p>Importá el histórico desde el detalle de la empresa.</p><Link href={company?.href("/clients") ?? "/clients"}>Ir a empresas <ArrowRight size={15} aria-hidden="true" /></Link></div></div></aside>
+      <aside className={styles.aside}><h3>{consultationOnly ? "Padrón de producción" : productionPilot ? "Piloto de servicios en producción" : "Ventas nuevas, listas para emitir"}</h3><p>{consultationOnly ? "Consultá CUIT reales y revisá las diferencias en el Excel. Esta instancia es de solo consulta, con la facturación desactivada." : productionPilot ? "Importá una sola factura de servicios a consumidor final. Se guardará en Revisión para aprobarla por separado." : "La vista previa consulta el IVA de cada CUIT en Padrón. Al confirmar, se aprueban las ventas a consumidor final y las verificadas. Si la condición cambia o no se puede verificar, la venta pasa a Revisión. El envío fiscal se realiza después, por separado."}</p><ul><li><FileCheck2 size={15} aria-hidden="true" />Cada fila representa una factura con un único ítem.</li><li><ShieldCheck size={15} aria-hidden="true" />La referencia externa evita repetir una venta.</li><li><SquarePen size={15} aria-hidden="true" />Corregí los datos o excluí filas en la vista previa.</li></ul><div className={styles.history}><Download size={19} aria-hidden="true" /><div><strong>¿Ya fueron facturadas en ARCA?</strong><p>Importá el histórico desde el detalle de la empresa.</p><Link href={company?.href("/clients") ?? "/clients"}>Ir a empresas <ArrowRight size={15} aria-hidden="true" /></Link></div></div></aside>
     </div>
     <SalesPreviewDialog available={!!preview} busy={busy} editing={editing} fileName={file?.name ?? ""} issuer={clients.find(client => client.id === clientId)?.razonSocial ?? ""} feedback={<>
-      {!preview && message && <div role="status" className={styles.feedback}><p>{message}</p>{reviewHref && <Link className={styles.primary} href={reviewHref}><ArrowRight size={16} aria-hidden="true" />Ver facturas pendientes de emisión</Link>}</div>}
+      {!preview && message && <div role="status" className={styles.feedback}><p>{message}</p>{destination && <Link className={styles.primary} href={destination.href}><ArrowRight size={16} aria-hidden="true" />{destination.review ? "Abrir en Revisión" : "Ver facturas pendientes de emisión"}</Link>}</div>}
     </>} footer={<>
       <div className={styles.previewStatus}>
-        <span role="status" className={issueCount && !busy ? styles.srOnly : undefined}>{status}</span>
+        {busy && requestMode.current === "preview" && <RegistryProgress ref={progress} />}
+        <span role="status" className={(issueCount && !busy) || (busy && requestMode.current === "preview") ? styles.srOnly : undefined}>{consultationOnly && !issueCount ? "Solo consulta · Emisión desactivada" : productionPilot && validated && !issueCount ? (pilotSelection ? "Se guardará para revisión." : "Incluí una sola fila de servicios a consumidor final.") : status}</span>
         {!!issueCount && !busy && <details className={styles.issuePopover}>
           <summary>{status}</summary>
           <div className={styles.issueList} tabIndex={0} role="region" aria-label="Problemas de la importación">{message && <p>{message}</p>}{issues.length > 0 && <ul>{issues.map((error, index) => {
@@ -154,17 +236,42 @@ export default function ImportForm({ clients, initialClientId }: { clients: Impo
           })}</ul>}</div>
         </details>}
       </div>
-      <div className={styles.actions}><Button data-reserved={!canRetry} disabled={!canRetry} type="button" variant="outline" onClick={() => void submit("preview")}>Reintentar validación</Button><Button type="button" aria-busy={busy} disabled={busy || !valid} onClick={() => void submit("confirm")}><CheckCheck size={16} aria-hidden="true" />Confirmar y aprobar</Button></div>
+      <div className={styles.actions}><Button data-reserved={!canRetry} disabled={!canRetry} type="button" variant="outline" onClick={() => void submit("preview")}>{validated && failedCuits.size ? "Reintentar consultas (" + failedCuits.size + ")" : "Reintentar validación"}</Button>{!consultationOnly && <Button type="button" aria-busy={busy} disabled={busy || !valid} onClick={() => void submit("confirm")}><CheckCheck size={16} aria-hidden="true" />{productionPilot ? "Guardar para revisión" : reviewCount === includedRows.length && reviewCount > 0 ? "Guardar para revisión" : "Confirmar y aprobar"}</Button>}</div>
     </>}>
     {preview && <section className={styles.preview} aria-label="Vista previa de facturas">
       <div className={styles.summary} aria-label="Resumen de la vista previa">
         <p><strong>{included.length} incluidas</strong> · {selection.excludedRows.length} excluidas</p>
-        <p>Total: <strong>{validated && !currentErrors.length && included.length ? `$ ${total}` : "—"}</strong></p>
+        <p>Total: <strong>{validated && includedRows.length === included.length && included.length ? `$ ${total}` : "—"}</strong></p>
       </div>
-      <div ref={previewTable} className={styles.scroll} tabIndex={0} role="region" aria-label="Vista previa completa; desplazamiento horizontal"><Table><TableCaption className={styles.srOnly}>Facturas a aprobar · ARS</TableCaption><TableHeader><TableRow>{["Factura", "Fecha fiscal", "Destinatario", "Descripción", "Cant.", "Unitario", "Total", "Estado", "Excluir"].map(label => <TableHead key={label} scope="col">{label}</TableHead>)}</TableRow></TableHeader><TableBody>{included.length === 0 && <TableRow><TableCell colSpan={9}>No hay filas incluidas.</TableCell></TableRow>}{included.map(row => {
-        const disposition = preview.rows.find(value => value.row === row.row)?.disposition;
+      <div className={styles.filters} role="group" aria-label="Filtrar filas del Excel">
+        {(Object.keys(filters) as Filter[]).map(key => (
+          <button key={key} type="button" disabled={busy || editing} aria-pressed={filter === key}
+            data-kind={key} onClick={() => setFilter(key)}>
+            {filters[key]} <strong>{validated || key === "all" || !included.length ? counts[key] : "—"}</strong>
+          </button>
+        ))}
+      </div>
+      {filter !== "all" && <p>El filtro muestra {visible.length} de {included.length} filas.{!consultationOnly && " La confirmación incluye todas las filas sin excluir."}</p>}
+      <div ref={previewTable} className={styles.scroll} tabIndex={0} role="region" aria-label="Vista previa completa; desplazamiento horizontal"><Table><TableCaption className={styles.srOnly}>Facturas a aprobar · ARS</TableCaption><TableHeader><TableRow>{["Factura", "Fecha fiscal", "Destinatario", "Descripción", "Cant.", "Unitario", "Total", "Estado", "Excluir"].map(label => <TableHead key={label} scope="col">{label}</TableHead>)}</TableRow></TableHeader><TableBody>{included.length === 0 && <TableRow><TableCell colSpan={9}>No hay filas incluidas.</TableCell></TableRow>}{included.length > 0 && !visible.length && <TableRow><TableCell colSpan={9}>Sin filas para este filtro. <button className={styles.issueJump} type="button" onClick={() => setFilter("all")}>Mostrar todas</button></TableCell></TableRow>}{visible.map(row => {
+        const previewRow = previewRowsByNumber.get(row.row);
+        const disposition = previewRow?.disposition;
+        const report = validated ? preview.registry?.[row.row] : undefined;
+        const errors = byRow.get(row.row) ?? [];
+        const state = !validated ? "Por validar" : disposition === "matched" ? (previewRow?.emitted ? "Ya facturada" : "Ya registrada")
+          : disposition === "conflict" ? "Conflicto" : errors.length || !previewRow ? "Con errores"
+          : report?.problem ? "A revisión" : report?.mismatch ? "Nombre distinto" : "Lista";
+        const invoiceType = validated ? previewRow?.invoiceType : null;
+        const checkIva = validated && disposition === "new" && previewRow?.recipientMode === "identified";
+        const condition = checkIva ? preview.expectedConditions[previewRow.recipientCuit] : undefined;
+        const typeLabel = invoiceType === 1 ? "Factura A" : invoiceType === 6 ? "Factura B" : invoiceType === 11 ? "Factura C"
+          : "Tipo pendiente";
         const readOnly = disposition === "matched" || disposition === "conflict";
-        return <TableRow key={row.row} data-import-row={row.row} tabIndex={-1}><TableCell className={styles.reference}><strong>Fila {row.row}</strong><span title={row.externalReference}>{row.externalReference}</span></TableCell><RowValues draft={row} errors={[...currentErrors, ...failures].filter(error => error.row === row.row)} busy={busy} readOnly={readOnly} onEditing={setEditing} onChange={(field, value) => change(row, field, value)} /><TableCell><span className={styles.status} title={readOnly ? "Datos de solo lectura" : undefined}>{disposition === "matched" ? "Ya registrada" : disposition === "conflict" ? "Conflicto" : !validated ? "Por validar" : disposition === "new" ? "Nueva" : "Con errores"}</span></TableCell><TableCell className={styles.sticky}><Button variant="ghost" size="icon-lg" type="button" className={styles.trash} disabled={busy} aria-label={`Excluir fila ${row.row} de esta importación`} onClick={() => exclude(row.row)}><Trash2 size={18} aria-hidden="true" /></Button></TableCell></TableRow>;
+        return <TableRow key={row.row} data-import-row={row.row} tabIndex={-1}><TableCell className={styles.reference}><strong className={styles.invoiceType}>{typeLabel}</strong>
+          {checkIva && <small className={condition ? undefined : styles.unverified}>{condition ? ivaConditionLabels[condition] : "IVA sin verificar"}</small>}
+          <small>Fila {row.row}</small><span title={row.externalReference}>{row.externalReference}</span></TableCell><RowValues draft={row} errors={errors} registryName={report?.mismatch ? report.name : undefined} filled={validated && autoNames.get(row.row) === row.recipientName} busy={busy} readOnly={readOnly} onEditing={setEditing} onChange={(field, value) => change(row, field, value)} /><TableCell><span className={styles.status} title={readOnly ? "Datos de solo lectura" : undefined}>{state}</span>
+          {report?.problem && <small className={styles.warning}>{report.problem}</small>}
+          {disposition === "conflict" && <small className={styles.warning}>Referencia registrada con otros datos.</small>}
+          {errors.map((error, i) => <small key={i} className={styles.rowError}>{error.message}</small>)}</TableCell><TableCell className={styles.sticky}><Button variant="ghost" size="icon-lg" type="button" className={styles.trash} disabled={busy} aria-label={`Excluir fila ${row.row} de esta importación`} onClick={() => exclude(row.row)}><Trash2 size={18} aria-hidden="true" /></Button></TableCell></TableRow>;
       })}</TableBody></Table></div>
     </section>}
     </SalesPreviewDialog>

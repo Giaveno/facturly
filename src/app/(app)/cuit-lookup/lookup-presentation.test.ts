@@ -118,9 +118,19 @@ describe("Consulta de CUIT presentation", () => {
     expect(html).toContain(`Nombre o razón social: ${name}`);
     expect(html).toContain("CUIT consultado: 30710145764. Entorno: homologación.");
     expect(html).toContain("Autenticación WSAA: correcta. Respuesta del Padrón: recibida.");
-    expect(html).toContain("Condición frente al IVA: <strong>No determinada</strong>.");
-    expect(html).toContain("El Padrón devolvió datos de la persona, pero no evidencia suficiente para determinar una condición soportada. La ausencia de IVA no significa exención.");
+    expect(html).toContain("Condición frente al IVA: <strong>Sin inscripción de IVA o Monotributo informada por ARCA</strong>.");
+    expect(html).not.toContain("IVA exento");
     expect(html).toContain("Fecha de consulta: 2026-10-28T00:00:00Z. El resultado no se actualiza automáticamente.");
+  });
+
+  it.each([
+    ["no-determinada", "ambiguous_data", "No determinada"],
+    ["exento", "explicit_tax", "IVA exento"],
+  ] as const)("presents %s reason %s with a separate label", (condition, reason, label) => {
+    presentation.state.report = { cuit: "30710145764", fingerprint, environment: "homologacion", source: "ws_sr_constancia_inscripcion", fiscalProfile: { monotributoCategory: null, activities: [] }, checkedAt: "2026-10-28T00:00:00Z", authentication: "authenticated", dataResponse: "received", status: "found", condition, reason };
+    const html = renderForm();
+    expect(html).toContain(`Condición frente al IVA: <strong>${label}</strong>.`);
+    expect(html).not.toContain("Sin inscripción de IVA o Monotributo informada por ARCA");
   });
 
   it("labels production as real data and renders current category and activity periods without inventing history", () => {

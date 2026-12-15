@@ -55,7 +55,10 @@ export function parsePadronLookup(xml: string, targetCuit: string): PadronLookup
   const safeName = (value: unknown) => typeof value === "string" && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : "";
   const razonSocial = safeName(general.razonSocial) || [safeName(general.apellido), safeName(general.nombre)].filter(Boolean).join(" ");
   const conditions = new Set<PadronLookupData["condition"]>();
-  let ambiguous = (general.estadoClave !== undefined && general.estadoClave !== "ACTIVO") || (general.tipoClave !== undefined && general.tipoClave !== "CUIT");
+  const cuil = general.tipoClave === "CUIL";
+  let ambiguous = (general.estadoClave !== undefined && general.estadoClave !== "ACTIVO")
+    || (general.tipoClave !== undefined && general.tipoClave !== "CUIT" && !cuil)
+    || (cuil && general.estadoClave !== "ACTIVO");
   let unsupportedIva = false;
   for (const key of ["datosMonotributo", "datosRegimenGeneral"]) {
     if (!(key in person)) continue;
@@ -72,7 +75,9 @@ export function parsePadronLookup(xml: string, targetCuit: string): PadronLookup
       if ((id === "20") !== (key === "datosMonotributo")) { ambiguous = true; continue; }
       conditions.add(id === "20" ? "monotributista" : id === "30" ? "ri" : "exento");
     }
+    if (key === "datosMonotributo" && "categoriaMonotributo" in section && !conditions.has("monotributista")) ambiguous = true;
   }
-  if (unsupportedIva && conditions.size > 0) ambiguous = true;
+  if (unsupportedIva || (cuil && conditions.size > 0)) ambiguous = true;
+  if (conditions.size === 0 && (general.estadoClave !== "ACTIVO" || (general.tipoClave !== "CUIT" && !cuil))) ambiguous = true;
   return { status: "found", condition: !ambiguous && conditions.size === 1 ? [...conditions][0]! : "no-determinada", reason: ambiguous || conditions.size > 1 ? "ambiguous_data" : conditions.size === 1 ? "explicit_tax" : "no_supported_tax", ...(razonSocial ? { razonSocial } : {}) };
 }

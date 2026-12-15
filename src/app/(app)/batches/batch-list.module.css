@@ -220,3 +220,30 @@
   .page .heading h1 { font-size: 24px; }
   .heading :global(.lede) { font-size: 11px; }
 }
+
+.download { margin-top: 12px; }
+.downloadButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 31px;
+  padding: 5px 8px;
+  border: 1px solid #cfe2f4;
+  border-radius: 7px;
+  background: #e7f3ff;
+  color: #385b7a;
+  font-size: 11px;
+  font-weight: 650;
+}
+.downloadButton:not(:disabled):hover { background: #dbeefe; }
+.downloadFeedback, .downloadError {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.downloadFeedback:empty { margin: 0; }
+.downloadError { color: #a5061b; }
+@media (prefers-reduced-motion: no-preference) {
+  .downloadSpinner { animation: download-spin 1s linear infinite; }
+  @keyframes download-spin { to { transform: rotate(360deg); } }
+}

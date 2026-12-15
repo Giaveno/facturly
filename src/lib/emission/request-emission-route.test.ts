@@ -7,6 +7,7 @@ import { batches, clients, ocrRows, photos } from "@/lib/db/schema";
 import { materializeInvoice, markInvoiceReviewed, approveInvoice } from "@/lib/review/workflow";
 import { ArcaGatewayFake } from "@/adapters/arca/arca-gateway.fake";
 import { UnauthorizedError } from "@/lib/auth/session";
+import { batchEmissionRows, summarizeBatch } from "./batch-summary";
 import { getEmissionRequest } from "./request-emission";
 import { listReviewPage } from "@/lib/review/pagination";
 import { parseReviewQuery } from "@/lib/review/query";
@@ -16,6 +17,7 @@ vi.mock("@/lib/db/client", () => ({ getDb: seams.db }));
 vi.mock("@/lib/inngest/client", () => ({ inngest: { send: seams.send } }));
 vi.mock("@/lib/auth/session", async original => ({ ...await original<typeof import("@/lib/auth/session")>(), requireAccountantSession: seams.session }));
 import { GET as invoiceGet, POST as invoicePost } from "@/app/api/invoices/[id]/emit/route";
+import { POST as recover } from "@/app/api/batches/[id]/recover/route";
 import { GET as batchGet, POST as batchPost } from "@/app/api/batches/[id]/emit/route";
 
 let handle: Awaited<ReturnType<typeof createTestDb>>;
@@ -46,6 +48,31 @@ async function fixture(approved = true) {
 }
 const context = (id: string) => ({ params: Promise.resolve({ id }) });
 const request = (method: "GET" | "POST", body?: unknown, origin = "https://app.example.com") => new Request("https://app.example.com/api/test/emit", { method, headers: { host: "app.example.com", origin, "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
+it("recovers only the confirmed paused batch once and never dispatches a retry", async () => {
+  const { batchId } = await fixture();
+  const requestId = randomUUID();
+  await batchPost(request("POST", { confirmed: true, confirmedEnvironment: "homologacion", requestId }), context(batchId));
+  const initial = await getEmissionRequest(handle.db, requestId);
+  expect(initial?.retryState).toBe("active");
+  seams.send.mockClear();
+  const body = { requestId, attempt: initial!.attempt, environment: "homologacion", confirmRecovery: true };
+  const submit = (patch = {}, id = batchId) => recover(request("POST", { ...body, ...patch }), context(id));
+  expect((await submit()).status).toBe(409);
+  vi.stubEnv("EMISSIONS_ENABLED", "false");
+  expect((await recover(request("POST", body, "https://other.invalid"), context(batchId))).status).toBe(403);
+  seams.session.mockRejectedValueOnce(new UnauthorizedError());
+  expect((await submit()).status).toBe(401);
+  expect((await submit({ confirmRecovery: false })).status).toBe(400);
+  expect((await submit({}, randomUUID())).status).toBe(404);
+  expect((await submit({ environment: "production" })).status).toBe(409);
+  expect((await submit({ attempt: randomUUID() })).status).toBe(409);
+  const results = await Promise.all([submit(), submit()]);
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  expect(await results.find(r => r.ok)!.json()).toEqual({ pending: 1, recovered: 0, rejected: 0, unresolved: 0 });
+  expect(await getEmissionRequest(handle.db, requestId)).toMatchObject({ retryState: "retry", invoiceIds: initial!.invoiceIds });
+  expect(seams.send).not.toHaveBeenCalled();
+});
+
 const endpoints = [
   { name: "invoice POST", handler: invoicePost, method: "POST" },
   { name: "invoice GET", handler: invoiceGet, method: "GET" },
@@ -121,6 +148,49 @@ it("persists individual requests, reports dispatch failure and recovers the iden
   expect(replay.status).toBe(202);
   expect(seams.send).toHaveBeenCalledTimes(2);
 });
+it("totals 500 approved invoices independently of page order and excludes completed and rejected items", async () => {
+  vi.stubEnv("EMISSIONS_ENABLED", "false");
+  const { batchId } = await fixture();
+  const [template] = await batchEmissionRows(handle.db, batchId);
+  const rows = Array.from({ length: 500 }, (_, index) => ({
+    ...template!, invoiceId: randomUUID(), type: index < 200 ? 1 : index < 400 ? 6 : 11,
+    net: 10000, tax: index < 400 ? 2100 : 0, total: index < 400 ? 12100 : 10000,
+  }));
+  const summary = summarizeBatch([...rows, { ...template!, status: "REJECTED" }, { ...template!, fiscalState: "aprobado" }]);
+  expect(summary).toMatchObject({ approved: 500, pending: 0, types: { A: 200, B: 200, C: 100 },
+    amounts: { net: 5000000, tax: 840000, total: 5840000 } });
+  expect(summarizeBatch(rows.reverse()).binding).toBe(summary.binding);
+  expect(seams.send).not.toHaveBeenCalled();
+});
+
+it("shows the whole batch while disabled and rejects a stale selection before scheduling", async () => {
+  const approved = await fixture();
+  const query = () => batchGet(new Request("https://app.example.com/api/test/emit?summary=1", {
+    headers: { host: "app.example.com", origin: "https://app.example.com" },
+  }), context(approved.batchId));
+  vi.stubEnv("EMISSIONS_ENABLED", "false");
+  const view = await (await query()).json();
+  expect(view).toMatchObject({ enabled: false, requests: [], summary: {
+    approved: 1, pending: 0, issuer: "Synthetic", issuerCuit: "20123456786", pointOfSale: 1,
+    types: { A: 0, B: 0, C: 1 }, amounts: { net: 10000, tax: 0, total: 10000 },
+  } });
+  const [photo] = await handle.db.insert(photos).values({ batchId: approved.batchId, storageKey: "other.png" }).returning();
+  const [row] = await handle.db.insert(ocrRows).values({ photoId: photo!.id, fields: { name: "Other", amount: 20000, date: "2026-10-29" }, confidence: {}, status: "CORRECTED" }).returning();
+  expect(await (await query()).json()).toMatchObject({ summary: { pending: 1, approved: 1 } });
+  const invoice = await materializeInvoice(handle.db, row!.id);
+  await markInvoiceReviewed(handle.db, invoice.id);
+  await approveInvoice(handle.db, gateway, invoice.id, now, undefined, "homologacion");
+  const requestId = randomUUID();
+  const submit = () => batchPost(request("POST", { confirmed: true, confirmedEnvironment: "homologacion", requestId, batchBinding: view.summary.binding }), context(approved.batchId));
+  expect((await submit()).status).toBe(503);
+  vi.stubEnv("EMISSIONS_ENABLED", "true");
+  const response = await submit();
+  expect(response.status).toBe(409);
+  expect((await response.json()).error).toContain("Cambió el lote");
+  expect(await getEmissionRequest(handle.db, requestId)).toBeNull();
+  expect(seams.send).not.toHaveBeenCalled();
+});
+
 it("rejects an unapproved batch without writes or dispatch, then exposes one explicit approved-batch request", async () => {
   const unapproved = await fixture(false); const rejectedId = randomUUID();
   const before = await listReviewPage(handle.db, parseReviewQuery({ batch: unapproved.batchId }));

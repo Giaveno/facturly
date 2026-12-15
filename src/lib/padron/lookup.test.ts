@@ -26,11 +26,11 @@ function setup(env: Record<string, string | undefined> = { ARCA_ENV: "homologaci
   return { lookup, repository, entries, store, fetchFn, fingerprint, replace: (value: typeof stored) => { stored = value; } };
 }
 describe("environment-scoped CUIT lookup", () => {
-  it("queries production with the production-scoped TA and reports real fiscal profile metadata", async () => {
+  it("queries production with a scoped TA and keeps contradictory fiscal evidence unclassified", async () => {
     const s = setup({ ARCA_ENV: "production", AES_KEY: AES });
     s.fetchFn.mockResolvedValue(new Response(xml.replace("<datosRegimenGeneral>", "<datosMonotributo><categoriaMonotributo><idCategoria>11</idCategoria><descripcionCategoria>B LOCACIONES DE SERVICIO</descripcionCategoria><periodo>202408</periodo></categoriaMonotributo><actividadMonotributista><idActividad>620100</idActividad><periodo>201904</periodo></actividadMonotributista></datosMonotributo><datosRegimenGeneral>")));
     const result = await s.lookup(target, s.fingerprint);
-    expect(result).toMatchObject({ environment: "production", source: "ws_sr_constancia_inscripcion", cuit: target, condition: "ri", fiscalProfile: { monotributoCategory: { category: "B", id: 11, description: "B LOCACIONES DE SERVICIO", period: "202408" }, activities: [{ id: 620100, period: "201904" }] } });
+    expect(result).toMatchObject({ environment: "production", source: "ws_sr_constancia_inscripcion", cuit: target, condition: "no-determinada", reason: "ambiguous_data", fiscalProfile: { monotributoCategory: { category: "B", id: 11, description: "B LOCACIONES DE SERVICIO", period: "202408" }, activities: [{ id: 620100, period: "201904" }] } });
     expect(Number.isFinite(Date.parse(result.checkedAt))).toBe(true);
     expect(s.fetchFn.mock.calls.map(([url]) => url)).toEqual([PADRON_PRODUCTION_URL]);
     expect(s.store.get).toHaveBeenCalledWith(`${WSAA_PRODUCTION_URL}:${s.fingerprint}:${ARCA_SERVICE_PADRON}`);

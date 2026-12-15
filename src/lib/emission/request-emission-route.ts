@@ -8,7 +8,8 @@ import { assertSameOrigin, isForbiddenOriginError } from "@/lib/auth/origin";
 import { requireAccountantSession, isUnauthorizedError } from "@/lib/auth/session";
 import { isUuid } from "@/lib/uuid";
 import { inngest } from "@/lib/inngest/client";
-import { assertEmissionConfiguration, EmissionConfigurationError } from "@/adapters/arca/emissions";
+import { batchEmissionRows, summarizeBatch } from "./batch-summary";
+import { readEmissionsEnabled, assertEmissionConfiguration, EmissionConfigurationError } from "@/adapters/arca/emissions";
 import { BatchError } from "@/lib/batches/batches";
 import { assertConfirmedEmissionEnvironment, createEmissionRequest, dispatchEmissionRequest, EmissionRequestError, getEmissionRequest } from "./request-emission";
 import { isExplicitArcaEnvironment } from "./presentation-environment";
@@ -30,10 +31,16 @@ export async function handleEmissionRequest(req: Request, id: string, kind: "inv
   try {
     if (req.method === "GET") {
       const db = getDb();
-      const ids = (await listInvoiceOrigins(db)).filter(origin => kind === "invoice" ? origin.invoiceId === id : origin.batchId === id).map(origin => origin.invoiceId);
+      const detailed = new URL(req.url).searchParams.get("summary") === "1";
+      const rows = detailed && kind === "batch" ? await batchEmissionRows(db, id) : null;
+      const ids = rows ? rows.flatMap(row => row.invoiceId ? [row.invoiceId] : [])
+        : (await listInvoiceOrigins(db)).filter(origin => kind === "invoice" ? origin.invoiceId === id : origin.batchId === id).map(origin => origin.invoiceId);
       const owners = ids.length ? await db.select({ requestId: emissionRequestItems.requestId }).from(emissionRequestItems).where(inArray(emissionRequestItems.invoiceId, ids)) : [];
       const requests = await Promise.all([...new Set(owners.map(owner => owner.requestId))].map(requestId => getEmissionRequest(db, requestId)));
-      return NextResponse.json({ requests: requests.filter(request => request !== null) });
+      return NextResponse.json({
+        requests: requests.filter(request => request !== null),
+        ...(detailed && { enabled: readEmissionsEnabled(), summary: rows ? summarizeBatch(rows) : null }),
+      }, { headers: { "Cache-Control": "private, no-store" } });
     }
     let body: unknown;
     try { body = await req.json(); } catch { return failure(400, "Se requiere confirmar la emisión y un identificador de solicitud."); }
@@ -48,7 +55,11 @@ export async function handleEmissionRequest(req: Request, id: string, kind: "inv
     assertConfirmedEmissionEnvironment(confirmedEnvironment, process.env);
     assertEmissionConfiguration(process.env);
     const db = getDb();
-    const request = await createEmissionRequest(db, body.requestId, kind === "invoice" ? { invoiceId: id } : { batchId: id }, confirmedEnvironment, retry, process.env, expectedAttempt);
+    const batchBinding = "batchBinding" in body ? body.batchBinding : undefined;
+    if (batchBinding !== undefined && (typeof batchBinding !== "string" || !/^[a-f0-9]{64}$/.test(batchBinding))) {
+      return failure(400, "Resumen de lote inválido.");
+    }
+    const request = await createEmissionRequest(db, body.requestId, kind === "invoice" ? { invoiceId: id } : { batchId: id }, confirmedEnvironment, retry, process.env, expectedAttempt, batchBinding);
     const dispatch = await dispatchEmissionRequest(db, request.id, event => inngest.send(event), confirmedEnvironment, process.env, request.attempt);
     const current = await getEmissionRequest(db, request.id);
     return NextResponse.json({ request: current, ...dispatch, message: dispatch.dispatched ? "Solicitud de emisión programada. Consulte los resultados por comprobante." : "Solicitud guardada; programación pendiente. Reintente la misma solicitud, sin crear otra." }, { status: 202 });
