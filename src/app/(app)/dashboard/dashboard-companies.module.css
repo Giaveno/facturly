@@ -2,7 +2,7 @@
 .heading { padding: 22px 23px 17px; }
 .heading h2 { margin: 0; font-size: 17px; font-weight: 750; letter-spacing: -.4px; }
 .heading p { font-size: 10px; color: var(--muted); margin: 5px 0 0; }
-.scroll { container-type: inline-size; overflow-x: auto; }
+.scroll { container-type: inline-size; overflow-x: auto; position: relative; }
 .scroll .table { width: 100%; min-width: 470px; border-collapse: collapse; text-align: left; font-size: 11px; }
 .table th, .table td { overflow-wrap: anywhere; }
 .scroll .table th { white-space: normal; }
