@@ -1,5 +1,8 @@
 "use client";
 
+import { previewPage, issueText } from "@/lib/invoice-import/preview-page";
+import { saveDownload } from "../save-download";
+
 import React, { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useCompanyContext, useCompanyGuard } from "../company-context";
 import { resolveCompanyPreference, type CompanyPreference } from "@/lib/company-context";
@@ -69,6 +72,7 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  const [pageIndex, setPageIndex] = useState(0);
   const progress = useRef<ReportProgress>(null);
   const previewId = useRef("");
   const [autoNames, setAutoNames] = useState(new Map<number, string>());
@@ -110,6 +114,7 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
     if (problem) counts.issues++;
     return filter === "all" || filter === group || (filter === "issues" && problem) || (filter === "mismatch" && report?.mismatch);
   });
+  const { page, pages, items } = previewPage(visible, pageIndex);
   const pilotSelection = batchPilot ? !!preview?.pilot?.binding : !productionPilot || (includedRows.length === 1 && includedRows[0]?.concept === 2 && includedRows[0].recipientMode === "consumer_final");
   const complete = validated && !editing && included.length > 0 && includedRows.length === included.length && !currentErrors.length;
   const totals = complete ? previewTotals(includedRows) : null;
@@ -134,7 +139,7 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
     activeRequest.current?.abort();
     previewId.current = "";
     setAutoNames(new Map());
-    setFilter("all");
+    setFilter("all"); setPageIndex(0);
     requestVersion.current++; pending.current = false; setBusy(false); setPreview(null); setOverrides(emptyOverrides()); setSelection(emptySelection()); setValidated(false); setEditing(false); setFailures([]); setDestination(null); setMessage("");
   }, []);
   const clearTemporary = useCallback(() => {
@@ -228,7 +233,7 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
           ? `Factura de servicios guardada en Revisión. Identificador para el piloto: ${result.pilotInvoiceId}.`
           : `Importación confirmada: ${result.approvedCount} aprobadas para emitir · ${result.reviewedCount} guardadas para verificar el IVA en Revisión · ${result.receipt.matchedCount} ya registradas.`);
         setFile(null);
-        setFilter("all"); setAutoNames(new Map()); previewId.current = "";
+        setFilter("all"); setPageIndex(0); setAutoNames(new Map()); previewId.current = "";
         if (fileInput.current) fileInput.current.value = "";
         setPreview(null); setOverrides(emptyOverrides()); setSelection(emptySelection());
       }
@@ -237,7 +242,10 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
   }
   function previewSubmit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); void submit("preview"); }
   function goToIssueRow(row: number, disclosure: HTMLDetailsElement | null) {
-    if (filter !== "all") flushSync(() => setFilter("all"));
+    flushSync(() => {
+      setFilter("all");
+      setPageIndex(previewPage(included, 0, row).page);
+    });
     const target = previewTable.current?.querySelector<HTMLElement>(`[data-import-row="${row}"]`);
     if (!target) return;
     if (disclosure) disclosure.open = false;
@@ -291,13 +299,21 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
       <div className={styles.filters} role="group" aria-label="Filtrar filas del Excel">
         {(Object.keys(filters) as Filter[]).map(key => (
           <button key={key} type="button" disabled={busy || editing} aria-pressed={filter === key}
-            data-kind={key} onClick={() => setFilter(key)}>
+            data-kind={key} onClick={() => { setPageIndex(0); setFilter(key); }}>
             {filters[key]} <strong>{validated || key === "all" || !included.length ? counts[key] : "—"}</strong>
           </button>
         ))}
       </div>
       {filter !== "all" && <p>El filtro muestra {visible.length} de {included.length} filas.{!consultationOnly && " La confirmación incluye todas las filas sin excluir."}</p>}
-      <div ref={previewTable} className={styles.scroll} tabIndex={0} role="region" aria-label="Vista previa completa; desplazamiento horizontal"><Table><TableCaption className={styles.srOnly}>Facturas a aprobar · ARS</TableCaption><TableHeader><TableRow>{["Factura", "Fecha fiscal", "Destinatario", "Descripción", "Cant.", "Unitario", "Total", "Estado", "Excluir"].map(label => <TableHead key={label} scope="col">{label}</TableHead>)}</TableRow></TableHeader><TableBody>{included.length === 0 && <TableRow><TableCell colSpan={9}>No hay filas incluidas.</TableCell></TableRow>}{included.length > 0 && !visible.length && <TableRow><TableCell colSpan={9}>Sin filas para este filtro. <button className={styles.issueJump} type="button" onClick={() => setFilter("all")}>Mostrar todas</button></TableCell></TableRow>}{visible.map(row => {
+      {(pages > 1 || issues.length > 0) && <div className={styles.actions}>
+        {pages > 1 && <>
+          <Button type="button" variant="outline" disabled={!page || busy || editing} onClick={() => setPageIndex(page - 1)}>Anterior</Button>
+          <span id="preview-page-label" aria-current="page"><span className={styles.srOnly}>Vista previa de facturas, desplazamiento horizontal. </span>Página {page + 1} de {pages}</span>
+          <Button type="button" variant="outline" disabled={page + 1 >= pages || busy || editing} onClick={() => setPageIndex(page + 1)}>Siguiente</Button>
+        </>}
+        {issues.length > 0 && <Button type="button" variant="outline" onClick={() => saveDownload(new Blob([issueText(issues)], {type:"text/plain;charset=utf-8"}), "observaciones.txt")}>Descargar observaciones</Button>}
+      </div>}
+      <div ref={previewTable} className={styles.scroll} tabIndex={0} role="region" aria-label="Vista previa completa; desplazamiento horizontal" aria-labelledby={pages > 1 ? "preview-page-label" : undefined}><Table><TableCaption className={styles.srOnly}>Facturas a aprobar · ARS</TableCaption><TableHeader><TableRow>{["Factura", "Fecha fiscal", "Destinatario", "Descripción", "Cant.", "Unitario", "Total", "Estado", "Excluir"].map(label => <TableHead key={label} scope="col">{label}</TableHead>)}</TableRow></TableHeader><TableBody>{included.length === 0 && <TableRow><TableCell colSpan={9}>No hay filas incluidas.</TableCell></TableRow>}{included.length > 0 && !visible.length && <TableRow><TableCell colSpan={9}>Sin filas para este filtro. <button className={styles.issueJump} type="button" onClick={() => setFilter("all")}>Mostrar todas</button></TableCell></TableRow>}{items.map(row => {
         const previewRow = previewRowsByNumber.get(row.row);
         const disposition = previewRow?.disposition;
         const report = validated ? preview.registry?.[row.row] : undefined;

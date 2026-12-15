@@ -82,6 +82,8 @@ it("presents preparation with collapsed rules and defers preview until validatio
 it("keeps preview scrolling local and confirmation explicitly approving after revalidation", () => {
   const source = readFileSync(new URL("./import-form.tsx", import.meta.url), "utf8");
   expect(source).toContain('aria-label="Vista previa completa; desplazamiento horizontal"');
+  expect(source).toContain('aria-labelledby={pages > 1 ? "preview-page-label" : undefined}');
+  expect(source).toContain('id="preview-page-label"');
   expect(source).toContain('aria-busy={busy}');
   expect(source).toContain('disabled={busy || !valid}');
   expect(source).toContain('data.append("binding", preview.binding)');
