@@ -77,6 +77,11 @@ export default function BatchList({ batches, downloadableBatchIds, environment }
         <span className={styles.approved} style={{ width: `${progress.approvedWidth}%` }} />
       </div>
       <div className={styles.stats}><span>{progress.finished} de {batch.ticketCount} finalizados</span><span>{progress.approved} por emitir</span></div>
+      <div className={styles.downloads}>
+        {batch.counts.problems > 0 && <Link href={`/review?batch=${encodeURIComponent(batch.id)}&status=problems`}>Con problemas ({batch.counts.problems})</Link>}
+        {batch.counts.ready > 0 && <Link href={`/review?batch=${encodeURIComponent(batch.id)}&status=ready`}>Aprobados sin emitir ({batch.counts.ready})</Link>}
+        {batch.counts.history > 0 && <Link href={`/reports?company=${encodeURIComponent(batch.clientId)}&batch=${encodeURIComponent(batch.id)}`}>Ventas de producción</Link>}
+      </div>
       <div className={styles.actions}>
         <Link className={styles.review} aria-label={`Ver registros de ${batch.name}: Pendientes de revisión`} href={`/review?batch=${encodeURIComponent(batch.id)}`}>Ver registros<ArrowRight size={15} aria-hidden="true" /></Link>
         <button className={styles.close} type="button" disabled={busy || batch.closed || batch.counts.pending + batch.counts.reviewed + batch.counts.ready + batch.counts.processing + batch.counts.problems > 0} onClick={() => { if (window.confirm("¿Cerrar este lote? No se eliminará ningún ticket ni imagen.")) void act(batch.id, "close"); }}>Cerrar lote</button>
