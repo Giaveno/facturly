@@ -2,12 +2,28 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import ImportForm from "./import-form";
+import ImportForm, { SimulationSummary } from "./import-form";
 import { RowValues } from "./row-editor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import type { InvoiceEditableDraft } from "@/lib/invoice-import/contract";
+it("distinguishes simulated A/B totals from unverified sales without any dispatch controls", () => {
+  const html = renderToStaticMarkup(createElement(SimulationSummary, { result: {
+    groups: {
+      A: { count: 1, net: 10000, iva: 2100, total: 12100 },
+      B: { count: 1, net: 10000, iva: 1050, total: 11050 },
+      C: { count: 0, net: 0, iva: 0, total: 0 },
+    },
+    registered: 1, ready: { count: 2, net: 20000, iva: 3150, total: 23150 },
+    review: { count: 2, total: 50000 }, problems: [{ row: 7, reason: "Revisar importes" }],
+  } }));
+  for (const text of ["Simulación del lote", "A 1 · B 1 · C 0", "$ 231,50", "$ 31,50", "IVA sin verificar", "$ 500,00", "Fila 7", "Revisar importes"]) {
+    expect(html).toContain(text);
+  }
+  expect(html).not.toMatch(/<form|<button|href=/);
+});
+
 const draft: InvoiceEditableDraft = { row: 3, externalReference: "unchangeable", date: "fecha inválida", recipientMode: "consumer_final", recipientName: "", recipientCuit: "", description: "Servicio", concept: "2", quantity: "", unitPrice: "12.34", total: "inválido", taxRate: "", serviceFrom: "", serviceTo: "", paymentDue: "" };
 it("exposes all 13 independent inline fields including raw invalid and blank values", () => {
   const html = renderToStaticMarkup(createElement(RowValues, { draft, errors: [], busy: false, readOnly: false, onEditing: () => {}, onChange: () => {} }));

@@ -1,6 +1,20 @@
 import type { EditableInvoiceField, InvoiceEditableDraft, InvoiceOverrides, InvoiceSelection } from "@/lib/invoice-import/contract";
 import { calculateInvoiceTotal } from "@/lib/invoice-import/amounts";
 
+export function previewTotals(rows: readonly { disposition: "new" | "matched" | "conflict"; totalCentavos: number }[]) {
+  let newCount = 0, newAmount = 0, registeredAmount = 0;
+  for (const row of rows) {
+    if (row.disposition === "conflict") return null;
+    if (row.disposition === "matched") registeredAmount += row.totalCentavos;
+    else {
+      newCount++;
+      newAmount += row.totalCentavos;
+    }
+  }
+  const total = newAmount + registeredAmount;
+  return Number.isSafeInteger(total) ? { newCount, newAmount, registeredAmount, total } : null;
+}
+
 export function excludeRow(selection: InvoiceSelection, row: number): InvoiceSelection {
   return { version: 1, excludedRows: [...new Set([...selection.excludedRows, row])].sort((left, right) => left - right) };
 }

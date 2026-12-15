@@ -14,6 +14,9 @@ import { assertArcaDateWindow, ComprobanteEmissionError } from "@/lib/emission/c
 import { isValidCuit } from "@/domain/cuit";
 import { lookupExcelRecipients, type PreviewLookupOptions } from "@/lib/review/recipient-condition";
 import { isVerifiedRecipientCondition, type VerifiedRecipientCondition } from "@/domain/review-fiscal-data";
+import { readEmissionsEnabled } from "@/adapters/arca/emissions";
+import { pilotPreview } from "./pilot-rehearsal";
+import { simulateExcelBatch } from "./simulation";
 import { cbteTipo } from "@/domain/policy";
 
 export class InvoiceImportError extends Error {
@@ -134,7 +137,14 @@ export async function previewInvoiceImport(db: Db, input: InvoiceImportInput, op
       : cbteTipo(client.condicionIva, condition ?? "consumidorFinal").cbteTipo;
     return { ...row, disposition: "new" as const, invoiceType };
   });
-  return { ...parsed, rows, registry, filled, dateIssues, expectedConditions, binding: previewBinding(parsed.binding, expectedConditions) };
+  const simulation = !readEmissionsEnabled() && !parsed.errors.length && !dateIssues.length && client.condicionIva !== "consumidorFinal"
+    ? simulateExcelBatch({ ...client, condicionIva: client.condicionIva }, input.environment, rows, expectedConditions)
+    : null;
+  const binding = previewBinding(parsed.binding, expectedConditions);
+  const pilot = simulation && input.environment === "production" && client.condicionIva !== "consumidorFinal"
+    ? pilotPreview({ ...client, condicionIva: client.condicionIva }, rows, expectedConditions, registry, simulation, binding)
+    : null;
+  return { ...parsed, rows, simulation, pilot, registry, filled, dateIssues, expectedConditions, binding };
 }
 export async function confirmInvoiceImport(db: Db, input: InvoiceImportConfirmation, dependencies: InvoiceImportApprovalDependencies) {
   const [previewClient] = await db.select().from(clients).where(eq(clients.id, input.clientId));

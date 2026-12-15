@@ -10,13 +10,45 @@ import { AppSelect } from "@/components/ui/app-select";
 import { Button } from "@/components/ui/button";
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell, TableCaption } from "@/components/ui/table";
 import { ivaConditionLabels } from "@/domain/review-fiscal-data";
+import type { ExcelSimulation } from "@/lib/invoice-import/simulation";
 import type { previewInvoiceImport } from "@/lib/invoice-import/service";
 import type { EditableInvoiceField, InvoiceEditableDraft, InvoiceImportIssue, InvoiceOverrides, InvoiceSelection } from "@/lib/invoice-import/contract";
 import { RowValues } from "./row-editor";
-import { editableDrafts, updateOverrides, excludeRow, includedDrafts } from "./preview-state";
+import { editableDrafts, updateOverrides, excludeRow, includedDrafts, previewTotals } from "./preview-state";
 import { flushSync } from "react-dom";
 import { RegistryProgress, readPreview, type ReportProgress } from "./registry-progress";
+import { PilotCheck } from "./pilot-check";
 import { SalesPreviewDialog } from "./sales-preview-dialog";
+
+function pesos(cents: number) {
+  return "$ " + Math.floor(cents / 100).toLocaleString("es-AR") + "," + String(cents % 100).padStart(2, "0");
+}
+
+export function SimulationSummary({ result }: { result: ExcelSimulation }) {
+  const { groups, ready, review, problems } = result;
+  return <details className={styles.simulation}>
+    <summary>
+      Simulación del lote · A {groups.A.count} · B {groups.B.count} · C {groups.C.count}
+      {problems.length > 0 && <strong> · Con errores fiscales ({problems.length})</strong>}
+    </summary>
+    <div className={styles.simulationBody}>
+      <p>Solo ventas nuevas con datos verificados. No se guardan comprobantes ni se solicita un CAE.</p>
+      <div className={styles.breakdown} tabIndex={0} role="region" aria-label="Importes simulados en pesos">
+        <table aria-label="Simulación por tipo de factura">
+          <thead><tr><th>Factura</th><th>Cantidad</th><th>Neto</th><th>IVA</th><th>Total</th></tr></thead>
+          <tbody>{Object.entries(groups).filter(([, group]) => group.count > 0).map(([type, group]) =>
+            <tr key={type}><th scope="row">{type}</th><td>{group.count}</td><td>{pesos(group.net)}</td>
+              <td>{pesos(group.iva)}</td><td>{pesos(group.total)}</td></tr>)}</tbody>
+          <tfoot><tr><th scope="row">Simulado</th><td>{ready.count}</td><td>{pesos(ready.net)}</td>
+            <td>{pesos(ready.iva)}</td><td>{pesos(ready.total)}</td></tr></tfoot>
+        </table>
+      </div>
+      {review.count > 0 && <p>Fuera del cálculo por IVA sin verificar · {review.count} ventas por {pesos(review.total)}</p>}
+      {problems.length > 0 && <ul>{problems.map(problem =>
+        <li key={problem.row}>Fila {problem.row} · {problem.reason}</li>)}</ul>}
+    </div>
+  </details>;
+}
 
 const filters = {
   all: "Todas", issues: "Solo problemas", ready: "Listas", review: "A revisión",
@@ -79,10 +111,17 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
     return filter === "all" || filter === group || (filter === "issues" && problem) || (filter === "mismatch" && report?.mismatch);
   });
   const pilotSelection = !productionPilot || (includedRows.length === 1 && includedRows[0]?.concept === 2 && includedRows[0].recipientMode === "consumer_final");
-  const valid = !consultationOnly && !!preview && validated && !editing && included.length > 0 && includedRows.length === included.length && currentErrors.length === 0 && pilotSelection && !includedRows.some(row => row.disposition === "conflict");
+  const complete = validated && !editing && included.length > 0 && includedRows.length === included.length && !currentErrors.length;
+  const totals = complete ? previewTotals(includedRows) : null;
+  const selectionNotice = complete && !totals
+    ? (includedRows.some(row => row.disposition === "conflict")
+      ? "Excluí las referencias en conflicto para calcular el total."
+      : "El total supera el límite de precisión. Dividí las ventas en archivos más chicos.")
+    : totals?.newCount === 0 ? "Este archivo no agrega ventas nuevas." : null;
+  const simulation = totals?.newCount ? preview?.simulation : null;
+  const valid = !consultationOnly && !!preview && !!totals?.newCount && !simulation?.problems.length && pilotSelection;
   const identified = includedRows.filter(row => row.recipientMode === "identified" && row.disposition === "new");
   const reviewCount = identified.filter(row => !preview?.expectedConditions[row.recipientCuit]).length;
-  const total = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(includedRows.reduce((sum, row) => sum + row.totalCentavos, 0) / 100);
   const issues = failures.length ? failures : currentErrors;
   const includedRowNumbers = new Set(included.map(row => row.row));
   const issueCount = issues.length + Number(!!message && !!preview);
@@ -185,9 +224,9 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
         const result: { reviewHref: string; approvedCount: number; reviewedCount: number; hasReviewed: boolean; repeated: boolean; pilotInvoiceId?: string; receipt: { matchedCount: number } } = await response.json();
         if (version !== requestVersion.current) return;
         setDestination({ href: result.reviewHref, review: !!result.pilotInvoiceId || result.hasReviewed });
-        setMessage(result.pilotInvoiceId
+        setMessage(result.repeated ? "Esta importación ya estaba registrada. No se agregaron ventas." : result.pilotInvoiceId
           ? `Factura de servicios guardada en Revisión. Identificador para el piloto: ${result.pilotInvoiceId}.`
-          : `Importación confirmada: ${result.approvedCount} aprobadas para emitir · ${result.reviewedCount} guardadas para verificar el IVA en Revisión · ${result.receipt.matchedCount} ya registradas.${result.repeated ? " Importación repetida." : ""}`);
+          : `Importación confirmada: ${result.approvedCount} aprobadas para emitir · ${result.reviewedCount} guardadas para verificar el IVA en Revisión · ${result.receipt.matchedCount} ya registradas.`);
         setFile(null);
         setFilter("all"); setAutoNames(new Map()); previewId.current = "";
         if (fileInput.current) fileInput.current.value = "";
@@ -227,7 +266,7 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
     </>} footer={<>
       <div className={styles.previewStatus}>
         {busy && requestMode.current === "preview" && <RegistryProgress ref={progress} />}
-        <span role="status" className={(issueCount && !busy) || (busy && requestMode.current === "preview") ? styles.srOnly : undefined}>{consultationOnly && !issueCount ? "Solo consulta · Emisión desactivada" : productionPilot && validated && !issueCount ? (pilotSelection ? "Se guardará para revisión." : "Incluí una sola fila de servicios a consumidor final.") : status}</span>
+        <span role="status" className={(issueCount && !busy) || (busy && requestMode.current === "preview") ? styles.srOnly : undefined}>{!busy && !issueCount && selectionNotice ? selectionNotice : consultationOnly && !issueCount ? "Solo consulta · Emisión desactivada" : productionPilot && validated && !issueCount ? (pilotSelection ? "Se guardará para revisión." : "Incluí una sola fila de servicios a consumidor final.") : status}</span>
         {!!issueCount && !busy && <details className={styles.issuePopover}>
           <summary>{status}</summary>
           <div className={styles.issueList} tabIndex={0} role="region" aria-label="Problemas de la importación">{message && <p>{message}</p>}{issues.length > 0 && <ul>{issues.map((error, index) => {
@@ -236,13 +275,19 @@ export default function ImportForm({ clients, initialClientId, productionPilot =
           })}</ul>}</div>
         </details>}
       </div>
-      <div className={styles.actions}><Button data-reserved={!canRetry} disabled={!canRetry} type="button" variant="outline" onClick={() => void submit("preview")}>{validated && failedCuits.size ? "Reintentar consultas (" + failedCuits.size + ")" : "Reintentar validación"}</Button>{!consultationOnly && <Button type="button" aria-busy={busy} disabled={busy || !valid} onClick={() => void submit("confirm")}><CheckCheck size={16} aria-hidden="true" />{productionPilot ? "Guardar para revisión" : reviewCount === includedRows.length && reviewCount > 0 ? "Guardar para revisión" : "Confirmar y aprobar"}</Button>}</div>
+      <div className={styles.actions}><Button data-reserved={!canRetry} disabled={!canRetry} type="button" variant="outline" onClick={() => void submit("preview")}>{validated && failedCuits.size ? "Reintentar consultas (" + failedCuits.size + ")" : "Reintentar validación"}</Button>{!consultationOnly && <Button type="button" aria-busy={busy} disabled={busy || !valid} onClick={() => void submit("confirm")}><CheckCheck size={16} aria-hidden="true" />{productionPilot ? "Guardar para revisión" : reviewCount === totals?.newCount && reviewCount > 0 ? "Guardar para revisión" : "Confirmar y aprobar"}</Button>}</div>
     </>}>
     {preview && <section className={styles.preview} aria-label="Vista previa de facturas">
       <div className={styles.summary} aria-label="Resumen de la vista previa">
         <p><strong>{included.length} incluidas</strong> · {selection.excludedRows.length} excluidas</p>
-        <p>Total: <strong>{validated && includedRows.length === included.length && included.length ? `$ ${total}` : "—"}</strong></p>
+        {totals && totals.newCount < includedRows.length && <>
+          <p>Ya registradas <strong>{pesos(totals.registeredAmount)}</strong></p>
+          <p>Total incluido <strong>{pesos(totals.total)}</strong></p>
+        </>}
+        <p>Ventas nuevas <strong>{totals ? pesos(totals.newAmount) : "—"}</strong></p>
       </div>
+      {simulation && <SimulationSummary result={simulation} />}
+      {simulation && preview.pilot && file && <PilotCheck key={preview.binding} pilot={preview.pilot} file={file} overrides={overrides} selection={selection} clientId={clientId} />}
       <div className={styles.filters} role="group" aria-label="Filtrar filas del Excel">
         {(Object.keys(filters) as Filter[]).map(key => (
           <button key={key} type="button" disabled={busy || editing} aria-pressed={filter === key}

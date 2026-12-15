@@ -1,4 +1,4 @@
-import { tracePhase, traceFailure, phaseFailure, emissionPhase, setTraceComprobante, withEmissionTrace } from "./trace";
+import { tracePhase, traceFailure, phaseFailure, setTraceComprobante, withEmissionTrace } from "./trace";
 import { fiscalDate } from "@/domain/fiscal-date";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
@@ -11,7 +11,7 @@ import type { Db } from "@/lib/db/types";
 import type { ArcaGateway, FECAEReq, IssueInvoiceResult } from "@/ports/arca-gateway";
 import { resolveEmissionEnvironment, assertGatewayEnvironment } from "./environment";
 import { assertReviewedPilotInput, admitReviewedPilotRequest } from "./production-pilot";
-import { acquireExpiredSeriesClaim, acquireSeriesClaim, finishSeriesClaim, ownsSeriesClaim, reconcileSeriesClaim, SERIES_LEASE_MS, seriesKey } from "./series-claim";
+import { acquireExpiredSeriesClaim, acquireSeriesClaim, finishSeriesClaim, ownsSeriesClaim, SERIES_LEASE_MS, seriesKey } from "./series-claim";
 import { arcaTimeouts } from "@/adapters/arca/timeouts";
 import { creditNoteTypeFor, isCreditNoteCbteTipo, type InvoiceCbteTipo } from "@/domain/policy";
 type SeriesClaim = typeof emissionSeriesClaims.$inferSelect;
@@ -174,7 +174,12 @@ async function validateCreditNote(
   return { tipo: original.cbteTipo as InvoiceCbteTipo, ptoVta: original.ptoVta, nro: original.cbteNro };
 }
 
-export function comprobanteToFecaReq(row: typeof comprobantes.$inferSelect, original?: CreditNoteAssociation): FECAEReq {
+type FiscalRequestFields = Pick<typeof comprobantes.$inferSelect,
+  "emisorCuit" | "ptoVta" | "cbteTipo" | "cbteNro" | "docTipo" | "docNro" | "condicionIvaReceptor" |
+  "concepto" | "serviceFrom" | "serviceTo" | "paymentDue" | "fecha" | "importeNetoCentavos" |
+  "importeIvaCentavos" | "importeTotalCentavos" | "items">;
+
+export function comprobanteToFecaReq(row: FiscalRequestFields, original?: CreditNoteAssociation): FECAEReq {
   const docNro = Number(row.docNro);
   if (!Number.isSafeInteger(docNro)) throw new ComprobanteEmissionError("DocNro excede el rango admitido por WSFE.");
   return {

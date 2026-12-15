@@ -3,6 +3,8 @@ import { createTestDb } from "@/test-support/test-db";
 import { eq } from "drizzle-orm";
 import { clients, excelInvoiceRows, invoiceImportReceipts, invoices, emissionRequests, auditLog } from "@/lib/db/schema";
 import { ArcaGatewayFake } from "@/adapters/arca/arca-gateway.fake";
+import { previewTotals } from "@/app/(app)/invoice-import/preview-state";
+import { batchEmissionRows, summarizeBatch } from "@/lib/emission/batch-summary";
 import { generateInvoiceTemplate } from "./template";
 import { previewInvoiceImport, confirmInvoiceImport, type InvoiceImportInput } from "./service";
 
@@ -69,6 +71,7 @@ it("matches the original reupload after correction but conflicts on subsequent c
   const changed = { ...edited, overrides: { version: 1, rows: [{ row: 3, fields: { description: "Second correction" } }] } };
   const conflict = await previewInvoiceImport(handle.db, changed);
   expect(conflict.rows[0]?.disposition).toBe("conflict");
+  expect(previewTotals(conflict.rows)).toBeNull();
   const saved = await stored();
   await expect(confirmInvoiceImport(handle.db, { ...changed, binding: conflict.binding }, dependencies)).rejects.toMatchObject({ status: 409 });
   expect(await stored()).toEqual(saved);
@@ -128,6 +131,43 @@ it("validates the point of sale and stages identified Excel sales without contac
   expect(buildGateway).not.toHaveBeenCalled();
   await handle.db.update(clients).set({ condicionIva: "exento" }).where(eq(clients.id, clientId));
 });
+it("replays a renamed Excel file and reconciles mixed VAT totals after exclusions without issuing", async () => {
+  const db = handle.db;
+  const [issuer] = await db.insert(clients).values({
+    cuit: "30712345671", razonSocial: "Synthetic totals", condicionIva: "ri", ptoVta: 1,
+  }).returning();
+  const sale = (ref: string, quantity: number, price: string, total: string, rate: number) =>
+    [ref, "2026-11-03", "Consumidor final", "", "", "Synthetic product", 1, quantity, price, total, rate];
+  const existing = sale("old-sale", 1, "121", "121", 21);
+  const first = { ...input(), clientId: issuer!.id, bytes: generateInvoiceTemplate([existing]), overrides: undefined };
+  const original = await previewInvoiceImport(db, first);
+  const saved = await confirmInvoiceImport(db, { ...first, binding: original.binding }, dependencies);
+  const before = await stored();
+  const renamed = { ...first, fileName: "copia-renombrada.xlsx" };
+  const replay = await previewInvoiceImport(db, renamed);
+  expect(replay.binding).toBe(original.binding);
+  expect(previewTotals(replay.rows)).toEqual({ newCount: 0, newAmount: 0, registeredAmount: 12100, total: 12100 });
+  expect(await confirmInvoiceImport(db, { ...renamed, binding: replay.binding }, dependencies))
+    .toMatchObject({ repeated: true, approvedCount: 0, receipt: { id: saved.receipt.id } });
+  expect(await stored()).toEqual(before);
+
+  const mixed = { ...first, bytes: generateInvoiceTemplate([
+    existing, sale("new-21", 3, "40.33", "120.99", 21),
+    sale("excluded", 1, "127", "127", 27), sale("new-105", 1, "110.50", "110.50", 10.5),
+  ]), selection: { version: 1, excludedRows: [5] } };
+  const preview = await previewInvoiceImport(db, mixed);
+  expect(preview.errors).toEqual([]);
+  const totals = previewTotals(preview.rows);
+  expect(totals).toEqual({ newCount: 2, newAmount: 23149, registeredAmount: 12100, total: 35249 });
+  const result = await confirmInvoiceImport(db, { ...mixed, binding: preview.binding }, dependencies);
+  expect(result).toMatchObject({ approvedCount: 2, receipt: { newCount: 2, matchedCount: 1 } });
+  const summary = summarizeBatch(await batchEmissionRows(db, result.receipt.batchId));
+  expect(summary).toMatchObject({ approved: 2, pending: 0, types: { B: 2 },
+    amounts: { net: 19999, tax: 3150, total: totals!.newAmount } });
+  expect((await stored()).requests).toEqual(before.requests);
+  expect(issue).not.toHaveBeenCalled();
+});
+
 it("honors production admission and missing RI rate without any persisted work", async () => {
   const file = generateInvoiceTemplate([["pilot-blocked", "2026-11-03", "Consumidor final", "", "", "Synthetic", 1, 1, "10", "10", ""]]);
   const production: InvoiceImportInput = { ...input(), bytes: file, overrides: undefined, environment: "production" };

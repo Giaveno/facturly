@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
-import { editableDrafts, updateOverrides, excludeRow, includedDrafts } from "./preview-state";
+import { editableDrafts, updateOverrides, excludeRow, includedDrafts, previewTotals } from "./preview-state";
 import type { InvoiceEditableDraft, InvoiceOverrides } from "@/lib/invoice-import/contract";
+it("does not report a rounded total when the selected rows exceed safe integer cents", () => {
+  expect(previewTotals([
+    { disposition: "matched", totalCentavos: Number.MAX_SAFE_INTEGER },
+    { disposition: "new", totalCentavos: 1 },
+  ])).toBeNull();
+});
+
 const draft: InvoiceEditableDraft = { row: 3, externalReference: "synthetic", date: "invalid", recipientMode: "consumer_final", recipientName: "", recipientCuit: "", description: "", concept: "1", quantity: "", unitPrice: "1.00", total: "wrong", taxRate: "", serviceFrom: "", serviceTo: "", paymentDue: "" };
 it("keeps semantically invalid physical source drafts editable and preserves all rows", () => {
   expect(editableDrafts([draft], { version: 1, rows: [] })).toEqual([draft]);

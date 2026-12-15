@@ -1,4 +1,5 @@
-import { validateComprobante, ComprobanteValidationError } from "@/domain/comprobantes";
+import { validatedExcelDraft } from "@/lib/invoice-import/validated-draft";
+import { ComprobanteValidationError } from "@/domain/comprobantes";
 import { fiscalDate } from "@/domain/fiscal-date";
 import { loadExcelReviewSource, type ReviewSourceRow } from "@/lib/invoice-import/source";
 import { assertArcaDateWindow, ComprobanteEmissionError } from "@/lib/emission/comprobante-emission-service";
@@ -288,27 +289,7 @@ async function approveInvoiceLocked(
   if (row.source) {
     if (client.condicionIva === "consumidorFinal") throw new InvoiceStateError(invoiceId, invoice.status, "approve", "invalid issuer condition");
     try {
-      validateComprobante({
-        emisorCuit: client.cuit,
-        emisorCondicionIva: client.condicionIva,
-        ambiente: environment === "production" ? "produccion" : "homologacion",
-        ptoVta: client.ptoVta,
-        cbteTipo: decision.cbteTipo,
-        concepto: fiscal.concepto,
-        fecha: today,
-        serviceFrom: fiscal.serviceFrom,
-        serviceTo: fiscal.serviceTo,
-        paymentDue: fiscal.paymentDue,
-        docTipo: fiscal.receptorDocTipo,
-        docNro: String(fiscal.receptorDocNro),
-        condicionIvaReceptor: fiscal.condicionIvaReceptorId ?? 0,
-        importeNetoCentavos: amounts.net,
-        importeIvaCentavos: amounts.iva,
-        importeTotalCentavos: amounts.total,
-        importeExentoCentavos: 0,
-        importeTributosCentavos: 0,
-        items: fiscal.items ?? [],
-      });
+      validatedExcelDraft({ ...client, condicionIva: client.condicionIva }, fiscal, today, environment);
     } catch (error) {
       if (!(error instanceof ComprobanteValidationError)) throw error;
       const stateError = new InvoiceStateError(invoiceId, invoice.status, "approve", error.message);
