@@ -219,7 +219,8 @@
   .heading :global(.lede) { font-size: 11px; }
 }
 
-.download { margin-top: 12px; }
+.downloads { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.download { min-width: 0; }
 .downloadButton {
   display: inline-flex;
   align-items: center;

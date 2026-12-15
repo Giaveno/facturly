@@ -3,6 +3,7 @@
 import React, { useRef, useState } from "react";
 import { Download, LoaderCircle } from "lucide-react";
 import styles from "./batch-list.module.css";
+import { saveDownload } from "../save-download";
 
 function zipFilename(disposition: string) {
   const encoded = /;\s*filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
@@ -28,18 +29,7 @@ export function BatchZipDownload({ batchId }: { batchId: string }) {
         throw new Error("ZIP response failed");
       }
       const filename = zipFilename(response.headers.get("content-disposition") ?? "");
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      try {
-        link.href = url;
-        link.download = filename;
-        document.body.append(link);
-        link.click();
-      } finally {
-        link.remove();
-        // Give the browser time to start reading the download.
-        setTimeout(() => URL.revokeObjectURL(url), 30_000);
-      }
+      saveDownload(await response.blob(), filename);
       setStatus("idle");
     } catch {
       setStatus("error");

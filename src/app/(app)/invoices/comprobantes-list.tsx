@@ -3,6 +3,7 @@ import { emissionDiagnostic, emissionPhaseLabels, comprobanteStatusLabel } from 
 import React, { useEffect, useState } from "react";
 import { AppSelect } from "@/components/ui/app-select";
 import styles from "./invoices.module.css";
+import { MonthlyReport } from "../report-download";
 import { Download, ExternalLink, Files, SearchCheck, Undo2 } from "lucide-react";
 interface Company { id: string; razonSocial: string; }
 interface Comprobante { id: string; empresaId: string; estado: string; resultado?: string | null; cbteTipo?: number | null; cbteNro?: number | null; cae?: string | null; caeVto?: string | null; errores?: string | null }
@@ -47,6 +48,7 @@ export default function ComprobantesList({ originalTickets = {}, originalBatches
     <div className="invoice-toolbar"><div><h2 id="comprobantes-title">Comprobantes</h2><p>Estado fiscal y documentación por empresa emisora.</p></div>
       <label className="invoice-company">Empresa emisora<AppSelect value={empresaId} disabled={companyStatus !== "ready"} onValueChange={setEmpresaId} options={[{ value: "", label: "Selecciona una empresa" }, ...companies.map(company => ({ value: company.id, label: company.razonSocial }))]} /></label>
     </div>
+    {empresaId && <MonthlyReport key={empresaId} companyId={empresaId} />}
     {empresaId ? <IssuerComprobantes key={empresaId} empresaId={empresaId} originalTickets={originalTickets} originalBatches={originalBatches} /> :
       <p className={styles.guidance} role="status">{companyStatus === "loading" ? "Cargando empresas…" : companyStatus === "error" ? "No se pudieron cargar las empresas." : "Seleccioná una empresa para consultar sus comprobantes."}</p>}
   </section>;

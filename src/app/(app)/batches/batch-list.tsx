@@ -7,6 +7,7 @@ import type { listBatches } from "@/lib/batches/batches";
 import { ArrowUpFromLine, ArrowRight, Folder, Layers, Pencil } from "lucide-react";
 import { batchFilters, batchProgress, filterBatches, type BatchFilter } from "./batch-presentation";
 import styles from "./batch-list.module.css";
+import { ReportDownload } from "../report-download";
 import { BatchZipDownload } from "./batch-zip-download";
 import EmissionControls from "../review/emission-controls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -80,7 +81,10 @@ export default function BatchList({ batches, downloadableBatchIds, environment }
         <Link className={styles.review} aria-label={`Ver registros de ${batch.name}: Pendientes de revisión`} href={`/review?batch=${encodeURIComponent(batch.id)}`}>Ver registros<ArrowRight size={15} aria-hidden="true" /></Link>
         <button className={styles.close} type="button" disabled={busy || batch.closed || batch.counts.pending + batch.counts.reviewed + batch.counts.ready + batch.counts.processing + batch.counts.problems > 0} onClick={() => { if (window.confirm("¿Cerrar este lote? No se eliminará ningún ticket ni imagen.")) void act(batch.id, "close"); }}>Cerrar lote</button>
       </div>
-      {downloadable.has(batch.id) && <BatchZipDownload batchId={batch.id} />}
+      {downloadable.has(batch.id) && <div className={styles.downloads}>
+        <BatchZipDownload batchId={batch.id} />
+        <ReportDownload query={"batchId=" + encodeURIComponent(batch.id)} label="Excel del lote" />
+      </div>}
       <Dialog>
         <DialogTrigger asChild><button type="button" className={styles.details}>Detalle de estados</button></DialogTrigger>
         <DialogContent className={styles.statesDialog}>

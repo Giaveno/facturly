@@ -13,6 +13,14 @@ vi.mock("@/lib/invoices/read-model", () => ({
 vi.mock("@/lib/invoices/reconciliation", () => ({ listReservedAttempts: async () => [] }));
 
 import Page from "./page";
+import { MonthlyReport } from "../report-download";
+
+it("shows the production scope of the monthly report and its month picker", () => {
+  const markup = renderToStaticMarkup(createElement(MonthlyReport, { companyId: "example" }));
+  expect(markup).toContain("Resumen mensual");
+  expect(markup).toContain('type="month"');
+  expect(markup).toContain("producción");
+});
 import ComprobantesList from "./comprobantes-list";
 
 const css = readFileSync(new URL("./invoices.module.css", import.meta.url), "utf8");
