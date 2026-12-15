@@ -1,4 +1,5 @@
 import "./offline-setup";
+import { fiscalDate } from "@/domain/fiscal-date";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -67,7 +68,7 @@ async function run() {
         .values({ cuit, razonSocial: "Synthetic crash test", condicionIva: "exento", ptoVta: 1 }).returning();
       assert(client);
       const rows = Array.from({ length: count }, (_, i) =>
-        [`restart-${i + 1}`, now().toISOString().slice(0, 10), "Consumidor final", "", "", "Synthetic item", 1, 1, "100", "100", ""]);
+        [`restart-${i + 1}`, fiscalDate(now()), "Consumidor final", "", "", "Synthetic item", 1, 1, "100", "100", ""]);
       const input = { clientId: client.id, bytes: generateInvoiceTemplate(rows), fileName: "synthetic-restart.xlsx", environment: env.ARCA_ENV };
       const preview = await previewInvoiceImport(db, input);
       assert.deepEqual(preview.errors, []);

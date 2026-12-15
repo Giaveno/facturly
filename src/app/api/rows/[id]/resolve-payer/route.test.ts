@@ -67,11 +67,11 @@ describe("resolve-payer route — auth, same-origin, CUIT validation", () => {
 
   it("maps an invalid CUIT to an opaque 400", async () => {
     vi.mocked(requireAccountantSession).mockImplementation(async () => {});
-    vi.mocked(resolvePayerCuit).mockRejectedValue(new PayerCuitInvalidError("bad"));
-    const res = await resolvePOST(req({ cuit: "bad" }), { params: Promise.resolve({ id: VALID_UUID }) });
+    vi.mocked(resolvePayerCuit).mockRejectedValue(new PayerCuitInvalidError("invalid-private-cuit"));
+    const res = await resolvePOST(req({ cuit: "invalid-private-cuit" }), { params: Promise.resolve({ id: VALID_UUID }) });
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(JSON.stringify(body)).not.toContain("bad");
+    expect(JSON.stringify(body)).not.toContain("invalid-private-cuit");
   });
 
   it("maps a missing row to 404", async () => {

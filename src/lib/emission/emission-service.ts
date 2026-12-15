@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { acquireSeriesClaim, finishSeriesClaim, reconcileSeriesClaim, ownsSeriesClaim, seriesKey } from "./series-claim";
 /**
  * Reserve/send/persist under a durable environment + CUIT + PV + type claim.
  * Fresh numbers are always validated ARCA ultimo+1. No speculative advance.
@@ -9,30 +7,11 @@ import { acquireSeriesClaim, finishSeriesClaim, reconcileSeriesClaim, ownsSeries
  */
 
 import { and, eq, inArray, isNull, max, or } from "drizzle-orm";
-import {
-  clients,
-  emissionSeriesClaims,
-  delegations,
-  invoices,
-  issuedInvoices,
-  type invoices as InvoicesTable,
-} from "@/lib/db/schema";
-import {
-  assertRowEmittable,
-  RowNotEmittableError,
-} from "@/domain/emission";
-import { InvoiceStateError, loadInvoiceContext } from "@/lib/review/workflow";
-import { writeAudit } from "@/lib/audit/audit";
-import { isUniqueViolation } from "@/lib/db/errors";
-import type {
-  ArcaGateway,
-  FECAEReq,
-  IssueInvoiceResult,
-} from "@/ports/arca-gateway";
+import { clients, invoices, issuedInvoices, type invoices as InvoicesTable } from "@/lib/db/schema";
+import { RowNotEmittableError } from "@/domain/emission";
+import { InvoiceStateError } from "@/lib/review/workflow";
+import type { ArcaGateway, FECAEReq } from "@/ports/arca-gateway";
 import type { CbteTipo } from "@/domain/policy";
-import { deriveAmounts } from "@/domain/amounts";
-import { ANONYMOUS_IDENTIFICATION_THRESHOLD_CENTS } from "@/domain/receipt";
-import { createApprovalSnapshot, matchesApprovalSnapshot } from "@/domain/approval-snapshot";
 import { resolveArcaEnvironment } from "./environment";
 import type { Db } from "@/lib/db/types";
 import {
@@ -43,15 +22,9 @@ import {
   safeEmissionError,
   type EmissionStage,
 } from "@/adapters/arca/errors";
-import { uncertainGraceMs, SERIES_BLOCKED_MESSAGE } from "./comprobante-emission-service";
 import { assertEmissionConfiguration, EmissionDisabledError } from "@/adapters/arca/emissions";
 import type { QueryCategory } from "@/adapters/arca/query-diagnostics";
-import {
-  noopLogger,
-  noopMetrics,
-  type ArcaLogger,
-  type ArcaMetrics,
-} from "@/adapters/arca/logger";
+import { type ArcaLogger, type ArcaMetrics } from "@/adapters/arca/logger";
 
 /** A failure in the emission pipeline (state machine, authorization, etc.). */
 export class EmissionError extends Error {
@@ -219,23 +192,9 @@ function makeAllocator(deps: EmissionDeps): NumberAllocator {
   );
 }
 
-function isIsoDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const parsed = Date.parse(`${value}T00:00:00Z`);
-  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value;
-}
-
-/** A consultation may only complete a pinned reservation with an exact number and valid CAE. */
-function isValidPinnedResult(request: FECAEReq, result: IssueInvoiceResult | null): result is IssueInvoiceResult {
-  return !!result &&
-    result.cbteNro === request.cbteNro &&
-    /^\d{14}$/.test(result.cae) &&
-    isIsoDate(result.caeFchVto);
-}
-
-/** A durable claim covers allocation, reservation, dispatch and persistence. */
 /** Retired: old callers cannot reserve or dispatch outside emitComprobante. */
-export async function emitInvoice(_deps: EmissionDeps, _allocator: NumberAllocator, _invoiceId: string): Promise<EmissionResult> {
+export function emitInvoice(deps: EmissionDeps, allocator: NumberAllocator, invoiceId: string): Promise<EmissionResult>;
+export async function emitInvoice(): Promise<EmissionResult> {
   throw new EmissionError("El camino anterior de emisión está deshabilitado; use emitComprobante.");
 }
 

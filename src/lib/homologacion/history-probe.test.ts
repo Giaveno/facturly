@@ -77,7 +77,7 @@ describe("isolated history probe", () => {
   });
 
   it("rolls back and closes even on repository failure", async () => {
-    const query = vi.fn(async (_sql: string) => {}), close = vi.fn(async () => {});
+    const query = vi.fn<(sql: string) => Promise<void>>().mockResolvedValue(undefined), close = vi.fn(async () => {});
     await expect(loadHistoryCredentials({ query, close }, async () => { throw Error("secret"); })).rejects.toThrow();
     expect(query.mock.calls).toEqual([["BEGIN READ ONLY"], ["ROLLBACK"]]);
     expect(close).toHaveBeenCalledOnce();

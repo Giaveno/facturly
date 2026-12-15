@@ -35,7 +35,6 @@ export default function ReviewWorkbench({rows,environment,selectedRowId,batchId,
   const initial=rows.find(item=>item.rowId===selectedRowId);
   return pagination?.query.status ?? (initial ? reviewQueue(initial) : "pending");
  });
- const [mode,setMode] = useState("details");
  const [drafts,setDrafts] = useState<Record<string,Draft>>({});
  const [editing,setEditing] = useState<Record<string,boolean>>({});
  const [cacheRestored,setCacheRestored] = useState(false);

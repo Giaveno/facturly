@@ -4,7 +4,7 @@ import forge from "node-forge";
 import { createCredentialTaCache } from "@/adapters/arca/credential-ta-cache";
 import { inspectCertificate } from "@/lib/credentials/pem";
 import { WSAA_PRODUCTION_URL, WSFE_PRODUCTION_URL, PADRON_PRODUCTION_URL, WSFE_HOMOLOGACION_URL } from "@/adapters/arca/constants";
-import { buildFeParamGetPtosVentaEnvelope, buildFecompConsultarEnvelope, buildFecompUltimoAutorizadoEnvelope } from "@/adapters/arca/wsfe";
+import { buildFeParamGetPtosVentaEnvelope, buildFecompUltimoAutorizadoEnvelope } from "@/adapters/arca/wsfe";
 import { buildPadronLookupEnvelope } from "@/adapters/arca/padron-lookup";
 import { AUTHORIZED_CLIENT_ID, createClientDataTransport, loadClientData, runClientDataProbe, runClientDataCli, parseClientCategory } from "./client-data-probe";
 

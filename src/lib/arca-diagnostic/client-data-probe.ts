@@ -241,7 +241,7 @@ export async function runClientDataProbe(load: () => Promise<Snapshot>, aesKey: 
     holder = certificate.cuit;
     credentials = { certPem: snapshot.stored.certPem, keyPem: decryptPrivateKey(snapshot.stored.encryptedKey, deriveAesKey(aesKey)) };
     assertKeyMatchesCertificate(credentials.certPem, credentials.keyPem);
-  } catch (error) { report.diagnostics.push({ stage: "prerequisites", category: signal.aborted ? "timeout" : "denied" }); return report; }
+  } catch { report.diagnostics.push({ stage: "prerequisites", category: signal.aborted ? "timeout" : "denied" }); return report; }
   const entries = new Map(snapshot.tickets);
   const store: TaCacheStore = { get: async key => entries.get(key) ?? null, put: async (key, value) => { entries.set(key, value); } };
   const transport = createClientDataTransport(fetchFn, signal, snapshot.target.cuit, holder);
@@ -291,7 +291,8 @@ export async function runClientDataProbe(load: () => Promise<Snapshot>, aesKey: 
   report.status = report.diagnostics.length ? "partial" : "complete";
   return report;
 }
-export async function runClientDataCli(run: () => Promise<ClientDataReport>, stdout: (text: string) => void, _stderr: (text: string) => void): Promise<number> {
+export async function runClientDataCli(run: () => Promise<ClientDataReport>, stdout: (text: string) => void, stderr: (text: string) => void): Promise<number> {
+  void stderr; // Keep the CLI contract and never print sensitive diagnostic errors.
   let report: ClientDataReport;
   try { report = await run(); }
   catch { report = emptyReport(); report.diagnostics.push({ stage: "prerequisites", category: "denied" }); }

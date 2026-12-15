@@ -8,7 +8,6 @@ import { loadApprovedComprobantePdfInput } from "@/lib/invoices/read-model";
 import { renderInvoicePdf } from "@/pdf/render";
 import { GET } from "./route";
 const id = "00000000-0000-4000-8000-000000000000";
-const companyA = "00000000-0000-4000-8000-000000000001";
 const companyB = "00000000-0000-4000-8000-000000000002";
 const req = (url = "http://app.test/api/comprobantes/" + id, headers?: HeadersInit) => new Request(url, { headers });
 describe("comprobante PDF route", () => {

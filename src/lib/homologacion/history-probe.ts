@@ -235,7 +235,8 @@ export async function runHistoryProbe(load: () => Promise<StoredCredentials | nu
   return report;
 }
 
-export async function runHistoryCli(run: () => Promise<HistoryReport>, stdout: (text: string) => void, _stderr: (text: string) => void): Promise<number> {
+export async function runHistoryCli(run: () => Promise<HistoryReport>, stdout: (text: string) => void, stderr: (text: string) => void): Promise<number> {
+  void stderr; // Keep the CLI contract and never print sensitive diagnostic errors.
   let report: HistoryReport;
   try { report = await run(); }
   catch { report = emptyReport(); report.errors.push("prerequisites-failed"); }

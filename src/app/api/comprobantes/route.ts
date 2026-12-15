@@ -2,7 +2,7 @@
 export const maxDuration = 600;
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { isUuid } from "@/lib/upload/guard";
 import { getDb } from "@/lib/db/client";
 import { clients, comprobantes } from "@/lib/db/schema";
@@ -50,9 +50,8 @@ export async function POST(req: Request): Promise<Response> {
     const db = getDb();
     const [empresa] = await db.select({ cuit: clients.cuit, condicionIva: clients.condicionIva }).from(clients).where(eq(clients.id, empresaId));
     if (!empresa) return errorJson(404, "La empresa emisora no existe o no pertenece al usuario autenticado", correlationId);
-    const { emisorCuit: _ignoredCuit, emisorCondicionIva: _ignoredCondition, ...clientBody } = body;
     const env = process.env;
-    const result = await emitComprobante({ db, gateway: buildArcaGateway(db, env), environment: undefined, env }, { ...clientBody, idempotencyKey, empresaId, emisorCuit: empresa.cuit, emisorCondicionIva: empresa.condicionIva } as never);
+    const result = await emitComprobante({ db, gateway: buildArcaGateway(db, env), environment: undefined, env }, { ...body, idempotencyKey, empresaId, emisorCuit: empresa.cuit, emisorCondicionIva: empresa.condicionIva } as never);
     return NextResponse.json(result, { status: result.estado === "aprobado" ? 200 : 202 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "No se pudo completar la emisión.";
