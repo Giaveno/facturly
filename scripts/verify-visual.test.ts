@@ -33,6 +33,13 @@ function parsed(href: string) {
   return parseReviewQuery(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams));
 }
 
+test("sales preview uses isolated fixtures for every requested viewport", () => {
+  assert.ok(mocks.has("@/lib/reports/ledger"));
+  for (const size of ["1920,1080", "1440,900", "1366,768", "1280,720", "1024,768", "390,844"]) {
+    assert.ok(source.includes("[" + size + "]"));
+  }
+});
+
 test("fixture selection, scoped filters and original links survive the real URL parser", () => {
   assert.equal(parsed("/review?selected=preview-row-2").invalid, true);
   assert.equal(volume.length, 62);
@@ -53,7 +60,7 @@ test("fixture pagination rejects invalid queries like the real data boundary", a
   let list: ((db: object, query: ReviewQuery) => Promise<ReviewPageResult>) | undefined;
   const paginationSource = mocks.get("@/lib/review/pagination");
   assert.ok(paginationSource);
-  runInNewContext(paginationSource.replace(/^\s*import .*;$/gm, "").replace("export async function", "async function") + "\ncapture(listReviewPage);", {
+  runInNewContext(paginationSource.replace(/^\s*import .*;$/gm, "").replaceAll("export async function", "async function") + "\ncapture(listReviewPage);", {
     window: {}, reviewQueue, emptyReviewCounts,
     capture(value: typeof list) { list = value; },
   });

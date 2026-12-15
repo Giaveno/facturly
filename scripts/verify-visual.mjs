@@ -56,7 +56,25 @@ const mocks = new Map([
   ["@/lib/invoice-import/http", 'export const isInvoiceImportSetupRequired = () => false;'],
   ["@/auth", 'export const auth = async () => ({ user: { email: "visual@example.test" } });'],
   ["@/adapters/arca/emissions", 'export const readEmissionsEnabled = () => false; export function assertEmissionConfiguration() { throw new Error("Emissions are disabled in visual tests"); }'],
-  ["@/lib/db/client", "export const getDb = () => ({});"],
+  ["@/lib/db/client", "export const getDb = () => ({transaction: run => run({})});"],
+  ["@/lib/auth/session", "export const requireAccountantSession = async () => ({});"],
+  ["@/lib/reports/ledger", `
+    export const recentBatches = () => Object.assign(${JSON.stringify(batchFixtures)}, {limit(count) { return this.slice(0, count); }});
+    export const salesLedger = async () => Array.from({length:26}, (_, index) => ({
+      fiscalKey:String(index), date:"2026-10-22", currency:"PES", documentType:6, documentNumber:index+1,
+      pointOfSale:3, signedTotalCentavos:12100, vat:2100, net:10000, issuerCuit:"30710145764",
+      detail:{ name:"Destinatario de prueba", recipient:"20123456789", docType:80, rate:21, condition:1 },
+    }));
+  `],
+  ["@/lib/dashboard/activity", 'export const getDashboardActivity = async () => ({ status:"ready", events:[] });'],
+  ["@/lib/dashboard/service", `
+    import {aggregateDashboard} from "/src/lib/dashboard/aggregate.ts";
+    import {salesLedger} from "@/lib/reports/ledger";
+    export const getPortfolioDashboard = async () => ({
+      status:"ready", asOf:"2026-10-28", clients:[{client:${JSON.stringify(companies[0])},warnings:[],
+      metrics:aggregateDashboard(await salesLedger(), [], "2026-10-28"), sources:null, imports:[]}]
+    });
+  `],
   ["@/lib/batch-pdf/candidates", `export const listBatchIdsWithPdfs = async () => ["${batchFixtures[0].id}"];`],
   ["@/lib/clients/clients", `export const listClients = async () => ${JSON.stringify(companies)};`],
   ["@/lib/credentials/service", "export const getCredentialInfo = async () => null;"],
@@ -64,6 +82,7 @@ const mocks = new Map([
   ["@/lib/review/pagination", `
     import { reviewQueue } from "/src/app/(app)/review/workbench-state.ts";
     import { emptyReviewCounts } from "/src/lib/review/queue.ts";
+    export async function countDashboardReview() { return {pending:2, reviewed:3, extractionFailed:1, approved:1}; }
     export async function listReviewPage(db, input) {
       const all = window.__reviewRows ??= ${JSON.stringify(reviewRows)};
       let query = {...input};
@@ -520,11 +539,28 @@ try {
   }
   console.log("PASS custom listbox, keyboard, focus, required validation, FormData, empty option, change propagation, reset, disabled and scroll/clipping");
 
-  for (const width of [1440, 1024, 390]) {
-    await page.setViewportSize({ width, height: 1000 });
-    for (const route of ["/", "/batches", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login"]) {
-      await page.goto(`http://127.0.0.1:4179${route}`);
+  for (const [width,height] of [[1920,1080],[1440,900],[1366,768],[1280,720],[1024,768],[390,844]]) {
+    await page.setViewportSize({ width, height });
+    for (const route of ["/", "/batches", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login", "/invoice-import", "/reports", "/dashboard"]) {
+      const scope = route === "/reports" || route === "/dashboard" ? "?company=" + companies[0].id : "";
+      await page.goto(`http://127.0.0.1:4179${route}${scope}`);
       await page.locator("h1").waitFor();
+      await page.keyboard.press("Tab");
+      assert.ok(await page.evaluate(() => document.activeElement !== document.body && document.activeElement.matches(":focus-visible")), "Keyboard focus " + route);
+      if (route === "/reports") {
+        const table = page.getByRole("region", {name:"Historial de ventas"});
+        await expect(table.locator("tbody tr")).toHaveCount(25);
+        await expect(page.getByRole("region", {name:"Ventas", exact:true})).toContainText("3.146,00");
+        await table.locator("summary").first().focus();
+        await page.keyboard.press("Enter");
+        await expect(table.getByText(/CUIT emisor/).first()).toBeVisible();
+        await page.keyboard.press("Enter");
+        await page.getByRole("link", {name:"Siguiente",exact:true}).click();
+        await expect(table.locator("tbody tr")).toHaveCount(1);
+        await page.getByRole("link", {name:"Anterior",exact:true}).click();
+        await expect(table.locator("tbody tr")).toHaveCount(25);
+      }
+      if (route === "/dashboard") await expect(page.getByRole("region", {name:"Comparación mensual"})).toContainText("3.146,00");
       if (route === "/invoices") await page.getByText("Anular / Nota de crédito").waitFor();
       if (route === "/review") {
         await expect(page.locator(".review-original")).toBeVisible();

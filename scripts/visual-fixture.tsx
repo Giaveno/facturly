@@ -6,6 +6,8 @@ import ImportForm from "../src/app/(app)/invoice-import/import-form";
 import { ReservedAttempts } from "../src/app/(app)/invoices/reserved-attempts";
 import ClientsPage from "../src/app/(app)/clients/page";
 import InvoicesPage from "../src/app/(app)/invoices/page";
+import ReportsPage from "../src/app/(app)/reports/page";
+import DashboardPage from "../src/app/(app)/dashboard/page";
 import CredentialsPage from "../src/app/(app)/credentials/page";
 import EmissionPage from "../src/app/(app)/emission/page";
 import LookupPage from "../src/app/(app)/cuit-lookup/page";
@@ -25,7 +27,9 @@ const pages: Record<string, () => Promise<React.JSX.Element>> = {
     { invoiceId: "synthetic-disabled", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 2, importeTotalCentavos: 100, canConsult: false },
   ]} /></main>,
   "/clients": ClientsPage,
-  "/invoices": InvoicesPage,
+  "/invoices": () => InvoicesPage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search))) }),
+  "/reports": () => ReportsPage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search))) }),
+  "/dashboard": () => DashboardPage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search))) }),
   "/credentials": CredentialsPage,
   "/emission": EmissionPage,
   "/cuit-lookup": LookupPage,
