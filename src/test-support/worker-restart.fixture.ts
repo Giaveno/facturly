@@ -15,8 +15,11 @@ import type { ArcaGateway, FECAEReq, IssueInvoiceResult } from "@/ports/arca-gat
 import { createTestDb } from "./test-db";
 
 const cuit = "20123456786";
-const count = 6;
-const crashAt = 2;
+process.env.EMISSIONS_ENABLED = "false";
+const count = process.argv[4] === "500" ? 500 : 6;
+const crashAt = count === 500 ? 250 : 2;
+const numbers = Array.from({ length: count }, (_, i) => i + 1);
+// Only this isolated fake dependency models a dispatch. The process remains paused.
 const env = { ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "true" } as const;
 type Authorization = { request: FECAEReq; result: IssueInvoiceResult };
 type Batch = { id: string; attempt: string; batchId: string };
@@ -80,7 +83,7 @@ async function run() {
       const batch: Batch = { id: request.id, attempt: request.attempt, batchId };
       writeFileSync(batchPath, JSON.stringify(batch), { flush: true });
       await executeEmissionRequest(deps, request.id, request.attempt);
-      assert.fail("Worker did not exit at the fake provider's second authorization");
+      assert.fail("Worker did not exit at the fake provider's planned authorization");
     }
 
     const batch: Batch = JSON.parse(readFileSync(batchPath, "utf8"));
@@ -88,13 +91,13 @@ async function run() {
     const original = await getEmissionRequest(db, batch.id);
     assert(original && original.attempt === batch.attempt);
     assert.deepEqual(original.invoiceIds.map(id => original.items.find(item => item.invoiceId === id)?.state),
-      ["completed", "processing", "queued", "queued", "queued", "queued"]);
+      numbers.map(n => n < crashAt ? "completed" : n === crashAt ? "processing" : "queued"));
     const before = await fiscalRows();
-    assert.deepEqual(before.map(row => [row.cbteNro, row.estado]), [[1, "aprobado"], [2, "pendiente"]]);
-    const pending = before[1];
+    assert.deepEqual(before.map(row => [row.cbteNro, row.estado]), numbers.slice(0, crashAt).map(n => [n, n === crashAt ? "pendiente" : "aprobado"]));
+    const pending = before[crashAt - 1];
     assert(pending && pending.cae === null);
-    assert.deepEqual(accepted.map(entry => entry.request.cbteNro), [1, 2]);
-    const lostCae = accepted[1]?.result.cae;
+    assert.deepEqual(accepted.map(entry => entry.request.cbteNro), numbers.slice(0, crashAt));
+    const lostCae = accepted[crashAt - 1]?.result.cae;
     assert(lostCae);
     await assert.rejects(retryOriginal(), { status: 409, message: /sigue programada/ });
     const [claim] = await db.select().from(emissionSeriesClaims);
@@ -108,16 +111,16 @@ async function run() {
     assert.deepEqual(await recoverBatch({
       db, gateway: () => disconnected, env: paused, now: () => new Date(claim.leaseExpiresAtMs + 1),
     }, { requestId: batch.id, attempt: batch.attempt, batchId: batch.batchId, environment: env.ARCA_ENV }),
-      { pending: 4, unresolved: 1, recovered: 0, rejected: 0 });
+      { pending: count - crashAt, unresolved: 1, recovered: 0, rejected: 0 });
     assert.deepEqual(calls, []);
     const waiting = await getEmissionRequest(db, batch.id);
     assert(waiting && waiting.retryState === "reconcile");
     await assert.rejects(executeEmissionRequest(deps, batch.id, batch.attempt), { status: 409 });
     await assert.rejects(retryOriginal(), { status: 409 });
     assert.deepEqual(await recoverAt(claim.leaseExpiresAtMs + 900_000, waiting.attempt),
-      { pending: 4, unresolved: 0, recovered: 1, rejected: 0 });
-    assert.deepEqual(calls, ["consult:2"]);
-    const recovered = (await fiscalRows())[1];
+      { pending: count - crashAt, unresolved: 0, recovered: 1, rejected: 0 });
+    assert.deepEqual(calls, ["consult:" + crashAt]);
+    const recovered = (await fiscalRows())[crashAt - 1];
     assert(recovered && recovered.id === pending.id && recovered.estado === "aprobado" && recovered.cae === lostCae);
 
     const stopped = await getEmissionRequest(db, batch.id);
@@ -127,10 +130,19 @@ async function run() {
     assert.notEqual(retry.attempt, batch.attempt);
     const outcomes = await executeEmissionRequest(deps, batch.id, retry.attempt);
     assert.deepEqual(outcomes.map(outcome => outcome.outcome),
-      ["emitted", "already_emitted", "emitted", "emitted", "emitted", "emitted"]);
+      numbers.map(n => n === crashAt ? "already_emitted" : "emitted"));
     await executeEmissionRequest(deps, batch.id, retry.attempt);
-    assert.deepEqual(calls, ["consult:2", "issue:3", "issue:4", "issue:5", "issue:6"]);
-    assert.deepEqual((await fiscalRows()).map(row => [row.cbteNro, row.estado]), accepted.map(entry => [entry.request.cbteNro, "aprobado"]));
+    assert.deepEqual(calls, ["consult:" + crashAt, ...numbers.slice(crashAt).map(n => "issue:" + n)]);
+    const finalRows = await fiscalRows();
+    assert.deepEqual(accepted.map(entry => entry.request.cbteNro), numbers);
+    assert.deepEqual(finalRows.map(row => [row.cbteNro, row.estado, row.cae]),
+      accepted.map(entry => [entry.request.cbteNro, "aprobado", entry.result.cae]));
+    assert.equal(new Set(finalRows.map(row => row.idempotencyKey)).size, count);
+    assert.equal(new Set(finalRows.map(row => row.cae)).size, count);
+    assert.equal(finalRows.reduce((sum, row) => sum + row.importeTotalCentavos, 0), count * 10000);
+    assert.equal((await getEmissionRequest(db, batch.id))?.retryState, "done");
+    assert.equal(process.env.EMISSIONS_ENABLED, "false");
+    console.info(JSON.stringify({ count, crashAt, recovered: 1, resumed: count - crashAt, unique: finalRows.length }));
   } finally {
     await handle.close();
   }

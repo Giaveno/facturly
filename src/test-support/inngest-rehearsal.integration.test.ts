@@ -20,10 +20,28 @@ import { generateInvoiceTemplate } from "@/lib/invoice-import/template";
 import { createTestDb } from "./test-db";
 
 const seams = vi.hoisted(() => ({
+  simulate: false,
   db: vi.fn<() => Db>(),
   gateway: vi.fn<() => ArcaGatewayFake>(),
   beforeStep: vi.fn<(id: string) => void | Promise<void>>(),
 }));
+// The full-restart rehearsal never enables the process switch. Only these
+// isolated test doubles receive permission to process synthetic rows.
+vi.mock("@/adapters/arca/emissions", async original => {
+  const policy = await original<typeof import("@/adapters/arca/emissions")>();
+  function settings(env = process.env) {
+    if (!seams.simulate) return env;
+    if (process.env.NODE_ENV !== "test" || process.env.EMISSIONS_ENABLED !== "false" ||
+        env.ARCA_ENV !== "homologacion" || process.env.DATABASE_URL || !(seams.gateway() instanceof ArcaGatewayFake))
+      throw new Error("Invalid simulation context");
+    return { ...env, EMISSIONS_ENABLED: "true" };
+  }
+  return {
+    ...policy,
+    readEmissionsEnabled: (env?: NodeJS.ProcessEnv) => policy.readEmissionsEnabled(settings(env)),
+    assertEmissionConfiguration: (env?: NodeJS.ProcessEnv) => policy.assertEmissionConfiguration(settings(env)),
+  };
+});
 vi.mock("@/lib/db/client", () => ({ getDb: seams.db }));
 vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: seams.gateway }));
 vi.mock("@/lib/auth/session", () => ({ requireAccountantSession: async () => {}, isUnauthorizedError: () => false }));
@@ -160,11 +178,14 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
   if ((durable && !restart) || (redisRestart && !durable) || (signed && restart && !durable)) {
     throw new Error("Durable mode requires a daemon restart; Redis restart additionally requires durable mode");
   }
+  const full = process.env.FACTURLY_REHEARSAL_FULL === "1";
+  if (full && (!restart || signed || durable)) throw new Error("Full restart requires isolated dev mode");
   const completedBeforeStop = Math.floor(size / 2);
   const tempRoot = await realpath(tmpdir());
   const dir = await mkdtemp(join(tempRoot, "facturly-rehearsal-"));
-  const dbHandle = await createTestDb();
-  const { db } = dbHandle;
+  const dbPath = full ? join(dir, "postgres") : undefined;
+  let dbHandle = await createTestDb(dbPath);
+  let db = dbHandle.db;
   const gateway = new ArcaGatewayFake();
   registerGatewayEnvironment(gateway, "homologacion");
   const issue = vi.spyOn(gateway, "issueInvoice");
@@ -190,7 +211,7 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
     const reservations = Array.from({ length: 4 }, () => createServer());
     ownedServers.push(...reservations);
     const [daemonPort, gatewayPort, gatewayGrpcPort, executorGrpcPort] = await Promise.all(reservations.map(server => listen(server, allowRehearsalPort)));
-    const app = createServer();
+    let app = createServer();
     ownedServers.push(app);
     const appPort = await listen(app, allowRehearsalPort);
     const loopback = (port: number) => `http://127.0.0.1:${port}`;
@@ -202,7 +223,7 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
     if (signed) await mkdir(sqliteDir);
     if (durable) redis = await ownedRedis(dir, allowRehearsalPort);
     const env = {
-      ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "true", INNGEST_BASE_URL: daemonOrigin, APP_ORIGIN: appOrigin,
+      ARCA_ENV: "homologacion", EMISSIONS_ENABLED: full ? "false" : "true", INNGEST_BASE_URL: daemonOrigin, APP_ORIGIN: appOrigin,
       ...(signed ? { INNGEST_SIGNING_KEY: signingKey, INNGEST_EVENT_KEY: eventKey } : { INNGEST_DEV: daemonOrigin }),
     };
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
@@ -212,7 +233,7 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       import("@/lib/invoice-import/http"),
       import("@/lib/emission/request-emission-route"),
     ]);
-    const sdk = serve({ client: inngest, functions: [emitBatchJob] });
+    let sdk = serve({ client: inngest, functions: [emitBatchJob] });
     let synced = false;
     const routes = async (request: Request) => {
       const path = new URL(request.url).pathname;
@@ -227,7 +248,7 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       if (batch && (request.method === "GET" || request.method === "POST")) return handleEmissionRequest(request, batch, "batch");
       return new Response(null, { status: 404 });
     };
-    app.on("request", (request, response) => {
+    const attachHandlers = () => app.on("request", (request, response) => {
       if (request.url?.split("?")[0] === "/api/inngest") {
         response.once("finish", () => { if (request.method === "PUT" && response.statusCode < 300) synced = true; });
         return sdk(request, response);
@@ -253,6 +274,7 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       })().catch(error => { console.error(error); response.writeHead(500).end(); });
       return undefined;
     });
+    attachHandlers();
     await Promise.all(reservations.map(close));
     // Never inherit cloud login, request keys, proxy configuration, or machine
     // home. All non-loopback HTTP from the Go daemon is routed to a dead proxy.
@@ -326,6 +348,11 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       expect(response.status).toBe(200);
       return (await response.json()).requests[0];
     };
+    if (full) {
+      expect(process.env.EMISSIONS_ENABLED).toBe("false");
+      expect((await dispatchResponse()).status).toBe(503);
+      seams.simulate = true;
+    }
     injectFault = true;
     const first = await dispatch();
     if (restart) {
@@ -337,6 +364,23 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       await stop(daemon, "SIGKILL");
       if (durable) injectFault = false;
       releaseStep();
+      if (full) {
+        seams.simulate = false;
+        await close(app);
+        await dbHandle.close();
+        dbHandle = await createTestDb(dbPath);
+        db = dbHandle.db;
+        seams.db.mockReturnValue(db);
+        app = createServer();
+        ownedServers.push(app);
+        sdk = serve({ client: inngest, functions: [emitBatchJob] });
+        attachHandlers();
+        await new Promise<void>((resolve, reject) => {
+          app.once("error", reject);
+          app.listen(appPort, "127.0.0.1", resolve);
+        });
+        expect(process.env.EMISSIONS_ENABLED).toBe("false");
+      }
       if (redisRestart) await redis!.restart();
       await bootDaemon();
       if (durable) {
@@ -371,8 +415,15 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
       expect(after.attempt).toBe(first.attempt);
       expect(after.retryState).toBe("active");
       expect(after.failedAt).toBeNull();
+      if (full) {
+        expect(after.invoiceIds).toEqual(first.invoiceIds);
+        expect(after.items.filter((item: { result: unknown }) => item.result)).toHaveLength(completedBeforeStop);
+        expect((await dispatchResponse(first.attempt)).status).toBe(503);
+        seams.simulate = true;
+      }
       expect(await dispatchResponse(first.attempt)).toHaveProperty("status", 409);
       expect(issue).toHaveBeenCalledTimes(completedBeforeStop);
+      seams.simulate = false;
       vi.stubEnv("EMISSIONS_ENABLED", "false");
       const recover = () => fetch(endpoint.replace(/emit$/, "recover"), {
         method: "POST", headers: { "content-type": "application/json", origin: appOrigin },
@@ -391,11 +442,23 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
 
       // Only the fake provider in this loopback rehearsal can complete the separate retry.
       injectFault = false;
-      vi.stubEnv("EMISSIONS_ENABLED", "true");
+      if (full) seams.simulate = true;
+      else vi.stubEnv("EMISSIONS_ENABLED", "true");
       const resumed = await dispatch(paused.attempt);
       expect(resumed.invoiceIds).toEqual(first.invoiceIds);
       await waitFor("explicit recovery completed the original selection", async () => (await status()).retryState === "done", 130_000);
       expect(issue.mock.calls.map(([request]) => request.cbteNro)).toEqual(Array.from({ length: size }, (_, i) => i + 1));
+      if (full) {
+        seams.simulate = false;
+        const done = await status();
+        expect(done.invoiceIds).toEqual(first.invoiceIds);
+        expect(done.outcomes).toHaveLength(size);
+        expect(done.outcomes.every((result: { outcome: string }) => result.outcome === "emitted")).toBe(true);
+        const rows = await db.select().from(comprobantes).orderBy(asc(comprobantes.cbteNro));
+        expect(rows.map(row => [row.cbteNro, row.estado])).toEqual(Array.from({ length: size }, (_, i) => [i + 1, "aprobado"]));
+        expect(new Set(rows.map(row => row.idempotencyKey)).size).toBe(size);
+        expect(process.env.EMISSIONS_ENABLED).toBe("false");
+      }
       console.info(`PostgreSQL recovery paused at ${completedBeforeStop}/${size}, then completed the original batch exactly once`);
       return;
     }
@@ -427,6 +490,7 @@ it.runIf(!!process.env.FACTURLY_REHEARSAL_BINARY)("rehearses terminal delivery a
     console.error(logs);
     throw error;
   } finally {
+    seams.simulate = false;
     releaseStep();
     try { await stop(daemon); }
     finally {

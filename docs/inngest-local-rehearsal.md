@@ -46,3 +46,30 @@ Para probar únicamente el arranque firmado con `inngest start` y la entrega ter
 Con la emisión desactivada y el mismo entorno fiscal de la solicitud, abrí **Lotes → Recuperar lote interrumpido**. Verificá la selección y elegí **Recuperar sin emitir**. Si la serie sigue en uso, esperá a que termine el período de seguridad. PostgreSQL guarda el cambio de intento y los resultados. La app consulta las reservas dudosas y conserva las autorizaciones. Si se corta la conexión, actualizá el lote y repetí la recuperación cuando corresponda. Los resultados sin confirmar bloquean el reintento.
 
 Para repetir el ensayo de corte a mitad de lote con el simulador, usá FACTURLY_REHEARSAL_RESTART=1, FACTURLY_REHEARSAL_ROWS=500, FACTURLY_REHEARSAL_DURABLE=0 y FACTURLY_REHEARSAL_REDIS_RESTART=0. La prueba exige que la recuperación deje 250 ventas pendientes, que la emisión pausada rechace el reintento y que un reintento separado, exclusivo del simulador, complete la selección original sin duplicados.
+
+## Etapa 5 · Dos cortes con 500 ventas
+
+Ejecutar desde la raíz con `EMISSIONS_ENABLED=false` en el archivo local. El primer ensayo usa procesos separados, un libro Excel sintético, un registro persistente del proveedor simulado y una base PGlite descartable. El proceso termina justo después de que el proveedor acepta la venta 250. El proceso nuevo comprueba que el CAE no figura en la base, simula una consulta sin conexión y recupera el resultado antes de completar el lote. Repetir el trabajo terminado debe generar cero envíos nuevos.
+
+```powershell
+$env:EMISSIONS_ENABLED = "false"
+$env:FACTURLY_RESTART_ROWS = "500"
+pnpm.cmd exec vitest run --config vitest.offline.config.ts src/lib/invoice-import/worker-restart.test.ts
+```
+
+Para el segundo ensayo, definir `FACTURLY_REHEARSAL_BINARY` con la ruta absoluta del ejecutable local según el ejemplo inicial. Se usó Inngest 1.53.0 sin Docker. La configuración de prueba simula el permiso para despachar exclusivamente contra el proveedor falso. El proceso mantiene la facturación desactivada. Se comprueba que las solicitudes sin ese permiso de prueba reciban HTTP 503.
+
+```powershell
+$env:EMISSIONS_ENABLED = "false"
+$env:FACTURLY_REHEARSAL_FULL = "1"
+$env:FACTURLY_REHEARSAL_RESTART = "1"
+$env:FACTURLY_REHEARSAL_ROWS = "500"
+$env:FACTURLY_REHEARSAL_DURABLE = "0"
+$env:FACTURLY_REHEARSAL_SIGNED = "0"
+$env:FACTURLY_REHEARSAL_REDIS_RESTART = "0"
+pnpm.cmd exec vitest run --config vitest.inngest-rehearsal.config.ts --silent=passed-only
+```
+
+Tras 250 resultados se corta el proceso de Inngest y se cierran el servidor HTTP local y PGlite. Se vuelve a abrir la base desde disco y se crea otro servidor HTTP en el mismo puerto con el adaptador del SDK. Se verifica el registro del procesador en el nuevo Inngest. La ruta de recuperación de Lotes conserva los resultados anteriores y deja 250 pendientes hasta confirmar el reintento simulado.
+
+El proceso de Vitest y el proveedor simulado permanecen vivos en el segundo ensayo. La prueba cubre los handlers de la app con sesión sintética. Quedan fuera el arranque de Windows, Next completo, el navegador y los servicios externos.
