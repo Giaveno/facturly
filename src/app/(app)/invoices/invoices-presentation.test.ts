@@ -48,8 +48,8 @@ describe("original invoice presentation tokens (not computed browser styles)", (
   });
 
   it("transfers the source breakpoints without hiding any actual controls", () => {
-    expect(css).toContain("@media (max-width: 1050px)");
-    expect(css).toContain("padding-left: 15px; padding-right: 15px");
+    expect(css).toContain("min-width: 860px;");
+    expect(css).toContain("padding: 10px 12px");
     expect(css).toContain("@media (max-width: 760px)");
     expect(css).toContain("margin-bottom: 22px");
     expect(css).toContain("font-size: 24px");

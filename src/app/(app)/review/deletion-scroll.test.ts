@@ -15,7 +15,7 @@ describe("receipt deletion and queue markup (not browser checks)",()=>{
  it("bounds the flex queue and makes scrollbars visible across viewport sizes",()=>{
   const css=readFileSync(new URL("./review-workbench.css",import.meta.url),"utf8");
   const compact=css.replace(/\s+/g,"");
-  expect(compact).toMatch(/\.review-page\.queue\{[^}]*min-height:0/);expect(compact).toMatch(/\.review-page\.queue-list\{[^}]*min-height:0[^}]*flex:110/);
+  expect(compact).toMatch(/\.review-page\.queue\{[^}]*min-height:0/);expect(compact).toMatch(/\.review-page\.queue-list\{[^}]*min-height:0[^}]*flex:01auto/);
   expect(compact).toContain("scrollbar-gutter:stable");expect(css).toContain("::-webkit-scrollbar-thumb");expect(compact).toContain("max-height:230px;overflow-y:auto");expect(compact).not.toContain("overflow-x:scroll");
   expect(css).toContain(".queue-list:focus-visible");
  });

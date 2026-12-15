@@ -179,10 +179,8 @@
 }
 .feedback {
   box-sizing: border-box;
-  height: 3lh;
-  overflow: auto;
   overflow-wrap: anywhere;
-  padding: 4px 12px;
+  padding: 8px 12px;
   margin: 0 0 12px;
   background: #edf7ff;
   border: 1px solid #cfe2f4;
@@ -190,7 +188,7 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.feedback:empty { background: transparent; border-color: transparent; }
+.feedback:empty { margin: 0; padding: 0; border: 0; }
 .empty {
   padding: 55px 25px;
   text-align: center;
