@@ -1,6 +1,7 @@
 import { tracePhase, traceFailure, phaseFailure, setTraceComprobante, withEmissionTrace } from "./trace";
 import { fiscalDate } from "@/domain/fiscal-date";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { validateComprobante, type ComprobanteAmbiente, type ComprobanteItem, type ComprobanteValidationInput } from "@/domain/comprobantes";
 import { sanitizeFaultText } from "@/adapters/arca/query-diagnostics";
@@ -21,7 +22,7 @@ export const RECONCILIATION_NOT_FOUND_REASON = "ARCA no encontró el comprobante
 export const RECONCILIATION_MISMATCH_REASON = "ARCA devolvió un comprobante con datos incompatibles; la serie sigue bloqueada y requiere verificación manual.";
 export const RECONCILIATION_UNCERTAIN_REASON = "No se pudo confirmar el comprobante reservado en ARCA; requiere verificación manual.";
 export const EMISSION_UNCERTAIN_REASON = "El resultado de ARCA es incierto después de reservar el número; requiere verificación manual.";
-export const IDEMPOTENCY_CONFLICT_REASON = "La clave de idempotencia ya pertenece a otro emisor o serie fiscal.";
+export const IDEMPOTENCY_CONFLICT_REASON = "La clave de idempotencia ya pertenece a otro comprobante o serie fiscal.";
 export const SERIES_BLOCKED_MESSAGE = "serie bloqueada, pendiente de conciliación";
 export const LEGACY_SERIES_RECOVERY_REQUIRED = "La serie contiene una reserva legacy pendiente; use la recuperación legacy de emisión antes de liberar el bloqueo.";
 
@@ -218,6 +219,16 @@ async function readByIdempotency(db: Db, empresaId: string, key: string) {
   const [row] = await db.select().from(comprobantes).where(and(eq(comprobantes.empresaId, empresaId), eq(comprobantes.idempotencyKey, key)));
   return row;
 }
+function assertSameReservation(row: typeof comprobantes.$inferSelect, draft: ReturnType<typeof validateComprobante>, associated?: string) {
+  const fields = ["ambiente", "emisorCuit", "emisorCondicionIva", "ptoVta", "cbteTipo", "concepto",
+    "docTipo", "docNro", "condicionIvaReceptor", "fecha", "serviceFrom", "serviceTo", "paymentDue",
+    "importeNetoCentavos", "importeIvaCentavos", "importeExentoCentavos", "importeTributosCentavos",
+    "importeTotalCentavos"] as const;
+  if (fields.some(field => row[field] !== (draft[field] ?? null)) ||
+      row.comprobanteAsociadoId !== (associated ?? null) || !isDeepStrictEqual(row.items, draft.items)) {
+    throw new ComprobanteEmissionError(IDEMPOTENCY_CONFLICT_REASON);
+  }
+}
 async function associationForRow(db: Db, row: typeof comprobantes.$inferSelect): Promise<CreditNoteAssociation | undefined> {
   if (!row.comprobanteAsociadoId) return undefined;
   const [original] = await db.select({ tipo: comprobantes.cbteTipo, ptoVta: comprobantes.ptoVta, nro: comprobantes.cbteNro })
@@ -340,15 +351,17 @@ export async function verifyComprobante(deps: ComprobanteEmissionDeps, id: strin
     resolved = legacyReservations.length === 0 && (await readOrphans(deps.db, key, row.ambiente, row.emisorCuit, row.ptoVta, row.cbteTipo)).length === 0;
     const [updated] = await deps.db.select().from(comprobantes).where(and(eq(comprobantes.id, id), eq(comprobantes.empresaId, empresaId)));
     return resultFromRow(updated!, false);
-  } finally { await finishSeriesClaim(deps.db, key, owner, resolved, nowMs); }
+  } finally { await finishSeriesClaim(deps.db, key, owner, resolved, (deps.now ?? (() => new Date()))().getTime()); }
 }
 function resultFromRow(row: typeof comprobantes.$inferSelect, emitted: boolean): ComprobanteEmissionResult {
   return { id: row.id, empresaId: row.empresaId, estado: row.estado as ComprobanteEmissionResult["estado"], cbteNro: row.cbteNro, cae: row.cae, caeVto: row.caeVto, resultado: row.resultado, errores: row.errores, emitted };
 }
 async function persistById(db: Db, key: string, id: string, patch: Partial<typeof comprobantes.$inferInsert>): Promise<typeof comprobantes.$inferSelect> {
   return withSeriesLock(db, key, async (tx) => {
-    const [row] = await tx.update(comprobantes).set({ ...patch, updatedAt: new Date() }).where(eq(comprobantes.id, id)).returning();
-    if (!row) throw new ComprobanteEmissionError("No se encontró el comprobante reservado.");
+    // A late response must never overwrite a decision already made by recovery.
+    const [row] = await tx.update(comprobantes).set({ ...patch, updatedAt: new Date() })
+      .where(and(eq(comprobantes.id, id), eq(comprobantes.estado, "pendiente"))).returning();
+    if (!row) throw new ComprobanteEmissionError("La reserva cambió durante el envío. Verificá el comprobante antes de continuar.");
     return row;
   });
 }
@@ -372,8 +385,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
   if (!input.idempotencyKey.trim()) throw new ComprobanteEmissionError("La clave de idempotencia es obligatoria.");
   const existingPreflight = await readByIdempotency(deps.db, input.empresaId, input.idempotencyKey);
   if (existingPreflight) {
-    const sameTuple = existingPreflight.ambiente === environment && existingPreflight.emisorCuit === validated.emisorCuit && existingPreflight.ptoVta === validated.ptoVta && existingPreflight.cbteTipo === validated.cbteTipo;
-    if (!sameTuple) throw new ComprobanteEmissionError(IDEMPOTENCY_CONFLICT_REASON);
+    assertSameReservation(existingPreflight, validated, input.comprobanteAsociadoId);
     if (existingPreflight.estado === "aprobado" || existingPreflight.estado === "rechazado") return resultFromRow(existingPreflight, false);
     if (existingPreflight.estado === "borrador") throw new ComprobanteEmissionError("El comprobante existente está en borrador y requiere aprobación explícita.");
     // Pending/incierto reservations must pass through the normal claim and
@@ -382,7 +394,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
   }
   // This read-side validation deliberately runs before any series claim or
   // gateway operation: an invalid credit note must never contact ARCA.
-  const creditAssociation = await validateCreditNote(deps.db, input, validated);
+  await validateCreditNote(deps.db, input, validated);
   const key = seriesKey(environment, validated.emisorCuit, validated.ptoVta, validated.cbteTipo);
   const owner = randomUUID();
 
@@ -414,12 +426,14 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
     if (!empresa || empresa.cuit !== validated.emisorCuit) throw new ComprobanteEmissionError("La empresa no coincide con el CUIT emisor del comprobante.");
     const existing = await readByIdempotency(deps.db, input.empresaId, input.idempotencyKey);
     if (existing) {
-      const sameTuple = existing.ambiente === environment && existing.emisorCuit === validated.emisorCuit && existing.ptoVta === validated.ptoVta && existing.cbteTipo === validated.cbteTipo;
-      if (!sameTuple) throw new ComprobanteEmissionError(IDEMPOTENCY_CONFLICT_REASON);
+      assertSameReservation(existing, validated, input.comprobanteAsociadoId);
       if (existing.estado === "aprobado" || existing.estado === "rechazado") return resultFromRow(existing, false);
       if (existing.estado === "borrador") throw new ComprobanteEmissionError("El comprobante existente está en borrador y requiere aprobación explícita.");
       throw new ComprobanteEmissionError(RECONCILIATION_UNCERTAIN_REASON);
     }
+    // A concurrent note may have completed, or reconciliation may just have
+    // recovered its CAE. Recalculate the remaining credit under the series claim.
+    const creditAssociation = await validateCreditNote(deps.db, input, validated);
     deps.assertIssuanceEnvironment?.();
     tracePhase("last_number");
     const last = await deps.gateway.ultimoAutorizado(validated.emisorCuit, validated.ptoVta, validated.cbteTipo as 1 | 6 | 11);
@@ -459,6 +473,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
         throw error;
       }
       if (!Number.isInteger(latest) || latest < 0 || latest > 99_999_999) throw new ComprobanteEmissionError(EMISSION_UNCERTAIN_REASON);
+      if (latest < last) throw new ComprobanteEmissionError("La numeración informada por ARCA retrocedió. Revisá la serie antes de continuar.");
       if (latest >= reserved.cbteNro!) {
         remoteNumberAdvanced = true;
         const observed = deps.gateway.consultInvoice ? await deps.gateway.consultInvoice(comprobanteToFecaReq(reserved, creditAssociation)) : null;

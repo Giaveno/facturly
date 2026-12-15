@@ -222,6 +222,16 @@ describe("comprobante emission service", () => {
     const second = await emitComprobante({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now }, request);
     expect(first).toMatchObject({ estado: "aprobado", cbteNro: 1, emitted: true });
     expect(second).toMatchObject({ estado: "aprobado", cbteNro: 1, emitted: false });
+    for (const patch of [
+      { items: [{ ...request.items[0]!, descripcion: "Otro servicio" }] },
+      { docTipo: 80, docNro: "30710145764" },
+      { importeNetoCentavos: 200, importeIvaCentavos: 42, importeTotalCentavos: 242,
+        items: [{ ...request.items[0]!, netoCentavos: 200, ivaCentavos: 42, totalCentavos: 242 }] },
+    ]) {
+      await expect(emitComprobante({ db: handle.db, gateway, env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now },
+        { ...request, ...patch })).rejects.toThrow(IDEMPOTENCY_CONFLICT_REASON);
+    }
+    expect(await gateway.ultimoAutorizado(request.emisorCuit, 1, 1)).toBe(1);
   });
 
   it("keeps the same key independent across companies", async () => {
@@ -419,6 +429,54 @@ describe("comprobante emission service", () => {
     expect(result.resultado).toBe("L");
     expect(arcaCalls).toBe(0);
     expect(result.cbteNro).toBe(1);
+  });
+
+  it("stops before dispatch if the second WSFE sequence read goes backwards", async () => {
+    const empresa = await company();
+    const gateway = new ArcaGatewayFake(undefined, now);
+    vi.spyOn(gateway, "ultimoAutorizado").mockResolvedValueOnce(3).mockResolvedValueOnce(2);
+    const issue = vi.spyOn(gateway, "issueInvoice");
+    const result = await emitComprobante({ db: handle.db, gateway, now,
+      env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" } }, input(empresa));
+    expect(result).toMatchObject({ estado: "rechazado", resultado: "L", emitted: false });
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite an approval recovered while a late transport failure was pending", async () => {
+    const empresa = await company();
+    const gateway = new ArcaGatewayFake(undefined, now);
+    const send = gateway.issueInvoice.bind(gateway);
+    const issue = vi.spyOn(gateway, "issueInvoice").mockImplementation(async (...args) => {
+      const result = await send(...args);
+      await handle.db.update(comprobantes).set({ estado: "aprobado", resultado: "A", cae: result.cae, caeVto: result.caeFchVto });
+      throw new Error("late timeout");
+    });
+    const deps = { db: handle.db, gateway, now, env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" } };
+    const request = input(empresa);
+    await expect(emitComprobante(deps, request)).rejects.toThrow("La reserva cambió");
+    expect(await emitComprobante(deps, request)).toMatchObject({ estado: "aprobado", emitted: false, cbteNro: 1 });
+    expect(issue).toHaveBeenCalledTimes(1);
+  });
+
+  it("times recovery grace from a failed consultation and recovers with dispatch disabled", async () => {
+    const empresa = await company();
+    const row = await insertDraft(empresa, "restart", { estado: "incierto", cbteNro: 1 });
+    const gateway = new ArcaGatewayFake(undefined, now);
+    const issue = vi.spyOn(gateway, "issueInvoice");
+    let time = row.updatedAt.getTime() + 120000;
+    const consult = vi.spyOn(gateway, "consultInvoice").mockImplementationOnce(async () => {
+      time += 90000;
+      throw new Error("offline");
+    }).mockResolvedValue({ cbteNro: 1, cae: "12345678901234", caeFchVto: "2026-11-08" });
+    const deps = { db: handle.db, gateway, now: () => new Date(time), uncertainGraceMs: 60000,
+      env: { EMISSIONS_ENABLED: "false", ARCA_ENV: "homologacion" } };
+    const verify = () => verifyComprobante(deps, row.id, empresa);
+    await expect(verify()).rejects.toThrow(RECONCILIATION_UNCERTAIN_REASON);
+    await expect(verify()).rejects.toThrow("período de seguridad");
+    time += 60001;
+    expect(await verify()).toMatchObject({ estado: "aprobado", emitted: false, cae: "12345678901234" });
+    expect(consult).toHaveBeenCalledTimes(2);
+    expect(issue).not.toHaveBeenCalled();
   });
 
   it("consults and approves the reservation when ARCA advanced before dispatch", async () => {

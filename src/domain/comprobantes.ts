@@ -1,4 +1,5 @@
 import { isValidCuit } from "./cuit";
+import { deriveTaxableAmounts } from "./amounts";
 
 export type EmisorIvaCondition = "ri" | "monotributista" | "exento";
 export type ComprobanteTaxRate = 0 | 10.5 | 21 | 27;
@@ -212,7 +213,13 @@ export function validateComprobante(input: ComprobanteValidationInput): Validate
     if (!hasValidRate) issues.push(`Ítem ${index + 1}: alícuota no admitida`);
     if ((input.cbteTipo === 11 || input.cbteTipo === 13) && (item.ivaCentavos !== 0 || item.alicuota !== 0)) issues.push(`Ítem ${index + 1}: Factura C no puede discriminar IVA`);
     if (hasValidRate && item.alicuota === 0 && item.ivaCentavos !== 0) issues.push(`Ítem ${index + 1}: IVA debe ser cero sin alícuota`);
-    if (hasValidRate && item.alicuota !== 0 && item.ivaCentavos !== expectedIva(item.netoCentavos, item.alicuota)) issues.push(`Ítem ${index + 1}: IVA incoherente con la alícuota`);
+    if (hasValidRate && item.alicuota !== 0 && item.ivaCentavos !== expectedIva(item.netoCentavos, item.alicuota)) {
+      // A gross price may not be recoverable by rounding again on the rounded net.
+      // Accept only the exact split used by the WSFE adapter, never a blanket tolerance.
+      const split = deriveTaxableAmounts(item.totalCentavos, item.alicuota);
+      if (item.exentoCentavos || item.tributosCentavos || split.net !== item.netoCentavos || split.iva !== item.ivaCentavos)
+        issues.push(`Ítem ${index + 1}: IVA incoherente con la alícuota`);
+    }
     if (item.totalCentavos !== item.netoCentavos + item.ivaCentavos + item.exentoCentavos + item.tributosCentavos) issues.push(`Ítem ${index + 1}: total incoherente`);
     const itemAmounts = [item.netoCentavos, item.ivaCentavos, item.exentoCentavos, item.tributosCentavos, item.totalCentavos];
     sums = sums.map((sum, amountIndex) => sum + itemAmounts[amountIndex]!);

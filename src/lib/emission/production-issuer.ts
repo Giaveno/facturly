@@ -2,8 +2,17 @@ import { and, eq } from "drizzle-orm";
 import { isValidCuit } from "@/domain/cuit";
 import { clients, delegations } from "@/lib/db/schema";
 import type { Db } from "@/lib/db/types";
+import type { CertificateInfo } from "@/lib/credentials/pem";
 
 export class IssuerIdentityError extends Error {}
+
+export function assertCurrentCertificate(cert: CertificateInfo | null, fingerprint: string, now = Date.now()) {
+  if (!cert || !fingerprint || cert.fingerprint !== fingerprint ||
+      !(Date.parse(cert.notBefore) <= now && now < Date.parse(cert.notAfter))) {
+    throw new IssuerIdentityError("El certificado cambió o está fuera de vigencia. Revisá las credenciales de producción.");
+  }
+  return cert;
+}
 
 type Selection = { clientId: string } | { cuit: string; ptoVta: number };
 

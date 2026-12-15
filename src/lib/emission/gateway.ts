@@ -27,7 +27,8 @@ import {
 } from "@/lib/db/credentials-repository";
 import { DrizzleTaCacheStore } from "@/lib/db/ta-cache-store";
 import { registerGatewayEnvironment, resolveArcaEnvironment } from "./environment";
-import { requireRepresentedIssuer } from "./production-issuer";
+import { assertCurrentCertificate, requireRepresentedIssuer } from "./production-issuer";
+import { getCredentialInfo } from "@/lib/credentials/service";
 import { inspectCertificate } from "@/lib/credentials/pem";
 import { readEmissionsEnabled } from "@/adapters/arca/emissions";
 import {
@@ -80,13 +81,15 @@ export function buildArcaGateway(
 
   // Bind the check to the exact credentials used to obtain the WSFE ticket.
   // Historical reconciliation must remain possible after a change of issuer.
-  function forIssuer(cuit: string, ptoVta: number) {
+  function forIssuer(cuit: string, ptoVta: number, onCertificate?: (fingerprint: string) => void) {
     return createArcaGatewayProd({
       ...config,
       credentials: async () => {
         const credentials = await config.credentials();
-        const holder = inspectCertificate(credentials.certPem).cuit;
-        await requireRepresentedIssuer(db, holder, { cuit, ptoVta });
+        const cert = inspectCertificate(credentials.certPem);
+        assertCurrentCertificate(cert, cert.fingerprint);
+        await requireRepresentedIssuer(db, cert.cuit, { cuit, ptoVta });
+        onCertificate?.(cert.fingerprint);
         return credentials;
       },
     });
@@ -95,7 +98,16 @@ export function buildArcaGateway(
     getIvaCondition: gateway.getIvaCondition.bind(gateway),
     consultInvoice: gateway.consultInvoice?.bind(gateway),
     ultimoAutorizado: (cuit, pos, type) => forIssuer(cuit, pos).ultimoAutorizado(cuit, pos, type),
-    issueInvoice: (req, before, sent) => forIssuer(req.cuit, req.ptoVta).issueInvoice(req, before, sent),
+    issueInvoice: (req, before, sent) => {
+      let fingerprint = "";
+      const bound = forIssuer(req.cuit, req.ptoVta, value => { fingerprint = value; });
+      return bound.issueInvoice(req, async () => {
+        // WSAA acquisition may have waited while the operator changed credentials or permissions.
+        const current = assertCurrentCertificate(await getCredentialInfo(db), fingerprint);
+        await requireRepresentedIssuer(db, current.cuit, { cuit: req.cuit, ptoVta: req.ptoVta });
+        await before?.();
+      }, sent);
+    },
   };
   registerGatewayEnvironment(delegated, arcaEnv);
   return delegated;

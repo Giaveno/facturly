@@ -7,6 +7,10 @@ export function deriveAmounts(totalCentavos: Centavos, cbteTipo: CbteTipo, taxRa
  if (!Number.isSafeInteger(totalCentavos) || totalCentavos < 0) throw new Error(`deriveAmounts: invalid total centavos ${totalCentavos}`);
  const invoiceType = isCreditNoteCbteTipo(cbteTipo) ? invoiceTypeForCreditNote(cbteTipo) : cbteTipo;
  if (invoiceType === 11) return {net:totalCentavos,iva:0,total:totalCentavos};
+ return deriveTaxableAmounts(totalCentavos, taxRate);
+}
+export function deriveTaxableAmounts(totalCentavos: Centavos, taxRate?: number | null): AmountBreakdown {
+ if (!Number.isSafeInteger(totalCentavos) || totalCentavos < 0) throw new Error("Invalid taxable total");
  const rate = taxRate ?? null;
  if (rate === null || !(SUPPORTED_TAX_RATES as readonly number[]).includes(rate)) throw new Error("Seleccione una alícuota de IVA para la operación gravada.");
  const numerator = BigInt(totalCentavos) * BigInt(rate * 10);

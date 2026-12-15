@@ -10,7 +10,7 @@ import { checkClientPointsOfSale } from "@/lib/clients/points-of-sale";
 import { listClients } from "@/lib/clients/clients";
 import { WsfeClient } from "@/adapters/arca/wsfe";
 import { buildArcaGateway } from "./gateway";
-import { IssuerIdentityError, requireRepresentedIssuer } from "./production-issuer";
+import { assertCurrentCertificate, IssuerIdentityError, requireRepresentedIssuer } from "./production-issuer";
 
 it("checks the actual certificate and current delegation before accessing a shared WSFE ticket", async () => {
   const { db, close } = await createTestDb();
@@ -19,6 +19,9 @@ it("checks the actual certificate and current delegation before accessing a shar
     const pair = generateSelfSignedCert("CUIT " + holder);
     const cert = inspectCertificate(pair.certPem);
     expect(cert.cuit).toBe(holder);
+    expect(() => assertCurrentCertificate(cert, "replaced")).toThrow(IssuerIdentityError);
+    expect(() => assertCurrentCertificate(cert, cert.fingerprint, Date.parse(cert.notAfter))).toThrow(IssuerIdentityError);
+    expect(() => assertCurrentCertificate(cert, cert.fingerprint, Date.parse(cert.notBefore) - 1)).toThrow(IssuerIdentityError);
     const env = { ARCA_ENV: "production", EMISSIONS_ENABLED: "false", AES_KEY: "01".repeat(32) };
     vi.spyOn(DrizzleCredentialsRepository.prototype, "get").mockResolvedValue({
       certPem: pair.certPem, encryptedKey: encryptPrivateKey(pair.keyPem, deriveAesKey(env.AES_KEY)),

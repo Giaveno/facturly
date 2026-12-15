@@ -39,6 +39,8 @@ describe("credit note emission", () => {
     const first = await emitComprobante({ db: handle.db, gateway: timedOut, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now }, request);
     expect(first.estado).toBe("incierto");
     const issue = vi.spyOn(base, "issueInvoice");
+    const recoveredDeps = { db: handle.db, gateway: base, env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 };
+    await expect(emitComprobante(recoveredDeps, note(empresaId, source.id, "second-credit-note"))).rejects.toThrow(/supera/);
     const second = await emitComprobante({ db: handle.db, gateway: base, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 }, request);
     expect(second).toMatchObject({ estado: "aprobado", cbteNro: first.cbteNro, emitted: false });
     expect(issue).not.toHaveBeenCalled();
