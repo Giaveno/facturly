@@ -12,7 +12,7 @@ afterEach(() => { navigation.pathname = "/review"; navigation.companyId = ""; })
 import AppNavigation, { CurrentPageContext, MobileNavigation } from "./app-navigation";
 
 describe("workspace navigation", () => {
-  const destinations = ["/dashboard", "/", "/invoice-import", "/batches", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"];
+  const destinations = ["/dashboard", "/", "/invoice-import", "/batches", "/review", "/invoices", "/control-fiscal", "/emission", "/clients", "/cuit-lookup", "/credentials"];
   it.each(destinations)("preserves %s as the active desktop/mobile destination without context", pathname => {
     navigation.pathname = pathname;
     for (const Component of [AppNavigation, MobileNavigation]) {
@@ -33,6 +33,17 @@ describe("workspace navigation", () => {
       expect(html.match(/aria-current="page"/g)).toHaveLength(1);
     }
   });
+  it("keeps Control fiscal in the desktop and mobile tab order as the current link", () => {
+    navigation.pathname = "/control-fiscal";
+    for (const Component of [AppNavigation, MobileNavigation]) {
+      const html = renderToStaticMarkup(createElement(Component));
+      const link = html.match(/<a [^>]*href="\/control-fiscal"[^>]*>.*?<\/a>/)?.[0];
+      expect(link).toContain("Control fiscal");
+      expect(link).toContain('aria-current="page"');
+      expect(link).not.toMatch(/tabindex="-1"/i);
+    }
+    expect(renderToStaticMarkup(createElement(CurrentPageContext))).toContain("Control fiscal");
+  });
   it("keeps logout reachable inside the mobile dialog", () => {
     const html = renderToStaticMarkup(createElement(MobileNavigation));
     expect(html).toContain('aria-controls="mobile-navigation"');
@@ -42,7 +53,7 @@ describe("workspace navigation", () => {
   });
   it("preserves every real destination and the current page", () => {
     const html = renderToStaticMarkup(createElement(AppNavigation));
-    for (const href of ["/dashboard", "/", "/invoice-import", "/batches", "/review", "/invoices", "/emission", "/clients", "/cuit-lookup", "/credentials"]) {
+    for (const href of destinations) {
       expect(html).toContain(`href="${href}"`);
     }
     expect(html).toMatch(/<a(?=[^>]*href="\/review")(?=[^>]*aria-current="page")[^>]*>/);
