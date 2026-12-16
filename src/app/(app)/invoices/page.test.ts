@@ -8,6 +8,11 @@ vi.mock("./comprobantes-list", () => ({ default: () => null }));
 import Page from "./page";
 import { countApprovedComprobantes, listIssuedInvoices } from "@/lib/invoices/read-model";
 describe("invoices approved count", () => {
+  it("uses singular wording for a single approved document", async () => {
+    vi.mocked(countApprovedComprobantes).mockResolvedValueOnce(1);
+    const html = renderToStaticMarkup(await Page({}));
+    expect(html).toContain("1 comprobante aprobado");
+  });
   it("requests only the current historical page and one lookahead row", async () => {
     vi.mocked(listIssuedInvoices).mockResolvedValueOnce(Array.from({length:26}, (_,index) => ({
       invoiceId:String(index), rowId:"row", batchId:"batch", razonSocial:"Empresa " + index,

@@ -54,6 +54,32 @@ export default function ComprobantesList({ originalTickets = {}, originalBatches
   </section>;
 }
 
+const documentFilters = [
+  { key: "all", label: "Todos", types: null },
+  { key: "invoice", label: "Facturas", types: [1, 6, 11] },
+  { key: "credit", label: "Notas de crédito", types: [3, 8, 13] },
+  { key: "debit", label: "Notas de débito", types: [2, 7, 12] },
+] as const;
+
+type DocumentFilter = typeof documentFilters[number]["key"];
+
+export async function issueCreditNote(id: string, empresaId: string, { setError, setFilter, reloadList }: {
+  setError: (message: string) => void;
+  setFilter: (filter: DocumentFilter) => void;
+  reloadList: () => void;
+}) {
+  setError("");
+  try {
+    const response = await fetch(`/api/comprobantes/${id}/credit-note`, { method: "POST", headers: { "x-empresa-id": empresaId } });
+    if (!response.ok) { setError("No se pudo emitir la nota de crédito."); return; }
+  } catch {
+    setError("No se pudo confirmar el resultado de la nota de crédito. Consulte el listado antes de reintentar.");
+    return;
+  }
+  setFilter("all");
+  reloadList();
+}
+
 function IssuerComprobantes({ empresaId, originalTickets = {}, originalBatches = {} }: Origins & { empresaId: string }) {
   const [rows, setRows] = useState<Comprobante[] | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -70,6 +96,9 @@ function IssuerComprobantes({ empresaId, originalTickets = {}, originalBatches =
     return () => controller.abort();
   }, [empresaId, listUrl, reload]);
   const [verifying, setVerifying] = useState<string | null>(null);
+  const [filter, setFilter] = useState<DocumentFilter>("all");
+  const types: readonly number[] | null | undefined = documentFilters.find(item => item.key === filter)?.types;
+  const visibleRows = types ? rows?.filter(row => types.includes(row.cbteTipo ?? 0)) : rows;
   const verify = async (id: string) => {
     setError(""); setVerifying(id);
     try {
@@ -80,25 +109,19 @@ function IssuerComprobantes({ empresaId, originalTickets = {}, originalBatches =
     } catch (cause) { setError(cause instanceof Error ? cause.message : "No se pudo verificar el comprobante."); }
     finally { setVerifying(null); }
   };
-  const issueCreditNote = async (id: string) => {
-    setError("");
-    try {
-      const response = await fetch(`/api/comprobantes/${id}/credit-note`, { method: "POST", headers: { "x-empresa-id": empresaId } });
-      if (!response.ok) { setError("No se pudo emitir la nota de crédito."); return; }
-    } catch {
-      setError("No se pudo confirmar el resultado de la nota de crédito. Consulte el listado antes de reintentar.");
-      return;
-    }
-    setRows(null);
-    setLoadError(false);
-    setReload(value => value + 1);
-  };
   const reloadList = () => { setLoadError(false); setRows(null); setReload(value => value + 1); };
   return <div className={styles.issuerResults} aria-busy={rows === null && !loadError}>
     {error && <p role="alert">{error}</p>}
+    {!!rows?.length && <div className={styles.filters} role="group" aria-label="Tipo de comprobante">
+      {documentFilters.map(({ key, label }) => <button type="button" key={key} className={styles.action}
+        onClick={() => setFilter(key)} aria-pressed={filter === key}>{label}</button>)}
+    </div>}
+    {!!visibleRows?.length && <p className={styles.scrollHint}>Desplazá la tabla hacia la derecha para ver la documentación y las acciones.</p>}
     {rows === null ? <div className={styles.guidance}>
       <p role="status">{loadError ? "No se pudo cargar el listado de comprobantes." : "Cargando comprobantes…"}</p>
       {loadError && <button type="button" className={styles.action} onClick={reloadList}>Volver a cargar</button>}
-    </div> : rows.length === 0 ? <p className={styles.guidance} role="status">Esta empresa no tiene comprobantes.</p> : <div className="table-wrap" role="region" aria-label="Comprobantes de la empresa emisora" tabIndex={0}><table><thead><tr><th scope="col">Estado</th><th scope="col">Tipo / número</th><th scope="col">CAE</th><th scope="col">Vencimiento</th><th scope="col">Detalle ARCA</th><th scope="col">Documentación</th><th scope="col">Acciones</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><span className={`status-pill ${row.estado === "aprobado" ? "status-ready" : row.estado === "incierto" ? "status-warning" : "status-muted"}`}>{comprobanteStatusLabel(row)}</span></td><td className="numeric">{row.cbteTipo ?? "-"} / {row.cbteNro ?? "-"}</td><td className="numeric">{row.cae ?? "-"}</td><td className="numeric">{row.caeVto ?? "-"}</td><td><KnownArcaCause estado={row.estado} errores={row.errores} /></td><td><div className={styles.actionGroup}>{row.estado === "aprobado" && row.cae ? <a className={styles.action} href={`/api/comprobantes/${row.id}/pdf?empresaId=${encodeURIComponent(row.empresaId)}`}><Download size={16} aria-hidden="true" />Descargar PDF</a> : null}{originalTickets[row.id] ? <a className={styles.quiet} href={`/review?ticket=${encodeURIComponent(originalTickets[row.id]??"")}`}><ExternalLink size={16} aria-hidden="true" />Ver ticket original</a> : null}{originalBatches[row.id] ? <a className={styles.quiet} href={`/review?batch=${encodeURIComponent(originalBatches[row.id]?.id ?? "")}`}><Files size={16} aria-hidden="true" />{originalBatches[row.id]?.name}</a> : null}{!(row.estado === "aprobado" && row.cae) && !originalTickets[row.id] && !originalBatches[row.id] ? "-" : null}</div></td><td>{row.estado === "incierto" ? <VerificationAction estado={row.estado} disabled={verifying !== null} verifying={verifying === row.id} onVerify={() => verify(row.id)} /> : canAnnulComprobante(row) ? <button type="button" className={styles.danger} onClick={() => issueCreditNote(row.id)}><Undo2 size={16} aria-hidden="true" />Anular / Nota de crédito</button> : "-"}</td></tr>)}</tbody></table></div>}</div>;
+    </div> : rows.length === 0 ? <p className={styles.guidance} role="status">Esta empresa no tiene comprobantes.</p> :
+      !visibleRows?.length ? <p className={styles.guidance} role="status">No hay comprobantes de este tipo. Seleccioná Todos para ver el listado completo.</p> :
+      <div className="table-wrap" role="region" aria-label="Comprobantes de la empresa emisora" tabIndex={0}><table><thead><tr><th scope="col">Estado</th><th scope="col">Tipo / número</th><th scope="col">CAE</th><th scope="col">Vencimiento</th><th scope="col">Detalle ARCA</th><th scope="col">Documentación</th><th scope="col">Acciones</th></tr></thead><tbody>{visibleRows.map((row) => <tr key={row.id}><td><span className={`status-pill ${row.estado === "aprobado" ? "status-ready" : row.estado === "incierto" ? "status-warning" : "status-muted"}`}>{comprobanteStatusLabel(row)}</span></td><td className="numeric">{row.cbteTipo ?? "-"} / {row.cbteNro ?? "-"}</td><td className="numeric">{row.cae ?? "-"}</td><td className="numeric">{row.caeVto ?? "-"}</td><td><KnownArcaCause estado={row.estado} errores={row.errores} /></td><td><div className={styles.actionGroup}>{row.estado === "aprobado" && row.cae ? <a className={styles.action} href={`/api/comprobantes/${row.id}/pdf?empresaId=${encodeURIComponent(row.empresaId)}`}><Download size={16} aria-hidden="true" />Descargar PDF</a> : null}{originalTickets[row.id] ? <a className={styles.quiet} href={`/review?ticket=${encodeURIComponent(originalTickets[row.id]??"")}`}><ExternalLink size={16} aria-hidden="true" />Ver ticket original</a> : null}{originalBatches[row.id] ? <a className={styles.quiet} href={`/review?batch=${encodeURIComponent(originalBatches[row.id]?.id ?? "")}`}><Files size={16} aria-hidden="true" />{originalBatches[row.id]?.name}</a> : null}{!(row.estado === "aprobado" && row.cae) && !originalTickets[row.id] && !originalBatches[row.id] ? "-" : null}</div></td><td>{row.estado === "incierto" ? <VerificationAction estado={row.estado} disabled={verifying !== null} verifying={verifying === row.id} onVerify={() => verify(row.id)} /> : canAnnulComprobante(row) ? <button type="button" className={styles.danger} onClick={() => issueCreditNote(row.id, empresaId, { setError, setFilter, reloadList })}><Undo2 size={16} aria-hidden="true" />Anular / Nota de crédito</button> : "-"}</td></tr>)}</tbody></table></div>}</div>;
 }
 

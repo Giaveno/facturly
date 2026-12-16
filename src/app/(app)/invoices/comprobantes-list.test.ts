@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import ComprobantesList, { canAnnulComprobante, VerificationAction, KnownArcaCause, rowsForIssuer } from "./comprobantes-list";
+import ComprobantesList, { canAnnulComprobante, VerificationAction, KnownArcaCause, rowsForIssuer, issueCreditNote } from "./comprobantes-list";
 import { createElement, useState } from "react";
 
 vi.mock("react", async importOriginal => {
@@ -30,6 +30,54 @@ it.each([false, true])("withholds invoice actions when the selected issuer has n
   expect(html).not.toMatch(/Descargar PDF|Nota de crédito|no tiene comprobantes/);
 });
 
+describe("issuer document filters", () => {
+  it.each([200, 202, 403])("resets the filter and reloads only on accepted credit notes (%s)", async status => {
+    const setFilter = vi.fn();
+    const reloadList = vi.fn();
+    const setError = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+    try {
+      await issueCreditNote("invoice-id", "issuer", { setFilter, reloadList, setError });
+      if (status === 403) {
+        expect(setFilter).not.toHaveBeenCalled();
+        expect(reloadList).not.toHaveBeenCalled();
+        expect(setError).toHaveBeenLastCalledWith("No se pudo emitir la nota de crédito.");
+      } else {
+        expect(setFilter).toHaveBeenCalledWith("all");
+        expect(reloadList).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function renderFilter(filter: string, types: number[]) {
+    const rows = types.map(cbteTipo => ({ empresaId: "b", id: String(cbteTipo), estado: "aprobado", cbteTipo, cbteNro: 42 }));
+    for (const value of [[{ id: "b", razonSocial: "Empresa B" }], "b", "ready", rows, false, "", 0, null, filter]) {
+      vi.mocked(useState).mockReturnValueOnce([value, vi.fn()]);
+    }
+    return renderToStaticMarkup(createElement(ComprobantesList));
+  }
+
+  it.each([
+    ["all", "Todos", [1, 2, 3, 6, 7, 8, 11, 12, 13, 99]],
+    ["invoice", "Facturas", [1, 6, 11]],
+    ["credit", "Notas de crédito", [3, 8, 13]],
+    ["debit", "Notas de débito", [2, 7, 12]],
+  ] as const)("shows only %s rows and marks the active filter", (filter, label, expected) => {
+    const html = renderFilter(filter, [1, 2, 3, 6, 7, 8, 11, 12, 13, 99]);
+    expect(html).toContain(`aria-pressed="true">${label}</button>`);
+    expect(Array.from(html.matchAll(/>(\d+) \/ 42</g), match => Number(match[1]))).toEqual(expected);
+  });
+
+  it("keeps filters available when there are no matches", () => {
+    const html = renderFilter("credit", [1]);
+    expect(html).toContain("No hay comprobantes de este tipo");
+    expect(html).toContain("Todos</button>");
+    expect(html).not.toContain("<table");
+  });
+});
+
 describe("comprobante annulment action eligibility", () => {
   it("preserves loaded synthetic row identities, fiscal eligibility and encoded documentation destinations", () => {
     const rows = [
@@ -53,6 +101,7 @@ describe("comprobante annulment action eligibility", () => {
     }));
     const cells = (html.split("<tbody>")[1] ?? "").split("<tr>").slice(1);
     expect(html).toContain('role="region" aria-label="Comprobantes de la empresa emisora" tabindex="0"');
+    expect(html).toContain("Desplazá la tabla");
     expect(html.match(/scope="col"/g)).toHaveLength(7);
     expect(cells).toHaveLength(4);
     expect(cells[0]).toContain(">Aprobado</span>");

@@ -30,7 +30,7 @@ export default async function InvoicesPage({ searchParams }: {searchParams?: Pro
 
   return (
     <main className={`page-content ${styles.page}`}>
-      <div className={`page-heading ${styles.heading}`}><div><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount} comprobantes aprobados</span></div>
+      <div className={`page-heading ${styles.heading}`}><div><h1>Facturas</h1><p className="lede">Consultá las facturas emitidas y descargá el PDF cuando esté disponible.</p></div><span className="count-badge">{approvedCount === 1 ? "1 comprobante aprobado" : `${approvedCount} comprobantes aprobados`}</span></div>
       <Link className={styles.quiet} href="/reports">Historial de ventas, destinatarios y reportes</Link>
       <ComprobantesList originalTickets={originalTickets} originalBatches={originalBatches} />
       {page > 1 && !rows.length ? <Link href="/invoices">Volver al inicio del historial</Link> : approvedCount === 0 && rows.length === 0 ? (
