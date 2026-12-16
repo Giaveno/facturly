@@ -64,6 +64,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     error = cause instanceof RangeError ? "Revisá la empresa, el lote y los rangos seleccionados." : "No se pudieron verificar las ventas de esta empresa.";
   }
   const query = new URLSearchParams(p).toString();
+  const filtered = ["q", "recipient", "month", "year", "from", "to", "pos", "min", "max", "type", "status", "batch", "person"].some(key => p[key]?.trim());
   const href = (overrides: Record<string,string>) => "/reports?" + new URLSearchParams({...p, page:"1", ...overrides});
   const pages = Math.ceil(rows.length / 25);
   const page = Math.max(1, Math.min(pages, Math.floor(Number(p.page)) || 1));
@@ -79,12 +80,17 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const directory = Math.max(1, Math.min(directoryPages, Math.floor(Number(p.directory)) || 1));
   return <main className={`page-content ${styles.reports}`}>
     <header><h1>Reportes de ventas</h1><p className="lede">Producción · Comprobantes emitidos e históricos importados. Los filtros se aplican en conjunto.</p></header>
-    <form className={styles.filters}>
+    {!companies.length ? <div className="empty-state">
+      <strong>Todavía no hay empresas registradas.</strong>
+      <p>Agregá una empresa para consultar sus ventas.</p>
+      <Link href="/clients">Ir a Clientes</Link>
+    </div> : <form className={styles.filters}>
       <label>Empresa emisora<AppSelect name="company" required defaultValue={owner?.id} options={[
         { value:"", label:"Seleccioná una empresa" }, ...companies.map(c => ({ value:c.id, label:c.razonSocial + " · " + c.cuit })),
       ]}/></label>
       <button>Consultar empresa</button>
-    </form>
+    </form>}
+    {!!companies.length && !owner && !error && <p className="empty-state" role="status">Seleccioná una empresa para consultar sus ventas y descargar el reporte en Excel.</p>}
     {owner && <form className={styles.filters} key={query}>
       <input type="hidden" name="company" value={owner.id}/>
       {([["q","Buscar","search"],["recipient","Destinatario o CUIT","search"],["month","Mes","month"],["year","Año","number"],
@@ -97,7 +103,17 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     </form>}
     {batch && <div className={styles.links}>Lote {batch.name}<Link href={"/review?batch=" + batch.id}>Ver pendientes del lote</Link></div>}
     {p.person && <p>Historial de {identities.get(p.person) ?? p.person} · <Link href={href({person:""})}>Ver todos los destinatarios</Link></p>}
-    {error ? <p role="alert">{error}</p> : owner && (!rows.length ? <p className="empty-state">Sin ventas para esta selección.</p> : <>
+    {error ? <p role="alert">{error}</p> : owner && (!rows.length ? <div className="empty-state" role="status">
+      {filtered ? <>
+        <strong>Sin ventas para esta selección.</strong>
+        <p>Probá otro período o ajustá los filtros.</p>
+        <Link href={"/reports?company=" + owner.id}>Ver todas las ventas de {owner.razonSocial}</Link>
+      </> : <>
+        <strong>Todavía no hay ventas de {owner.razonSocial}.</strong>
+        <p>Acá aparecerán los comprobantes emitidos en producción y las ventas históricas importadas.</p>
+        <Link href="/invoices">Consultar comprobantes</Link>
+      </>}
+    </div> : <>
       <h2>{owner.razonSocial} · {rows.length} comprobantes</h2>
       <Summary title="Ventas" rows={breakdown(rows, () => "Total")}/>
       <p>Si falta un desglose, no se informa el subtotal correspondiente. Los importes se agrupan por moneda.</p>
