@@ -1,5 +1,5 @@
 .section { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow); }
-.heading { padding: 22px 23px 17px; display: flex; align-items: start; justify-content: space-between; gap: 15px; }
+.heading { padding: 22px 23px 17px; display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; }
 .heading h2 { margin: 0; font-size: 17px; font-weight: 750; letter-spacing: -.4px; }
 .heading p { margin: 5px 0 0; color: var(--muted); font-size: 10px; }
 .legend { color: var(--muted); font-size: 10px; white-space: nowrap; }
