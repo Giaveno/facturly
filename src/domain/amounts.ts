@@ -1,11 +1,11 @@
 /** A/B need taxable net and IVA even when B displays a gross price. */
 import type { Centavos } from "./money";
-import { invoiceTypeForCreditNote, isCreditNoteCbteTipo, type CbteTipo } from "./policy";
+import { invoiceTypeForDocument, type CbteTipo } from "./policy";
 import { SUPPORTED_TAX_RATES } from "./receipt";
 export interface AmountBreakdown { net: Centavos; iva: Centavos; total: Centavos }
 export function deriveAmounts(totalCentavos: Centavos, cbteTipo: CbteTipo, taxRate?: number | null): AmountBreakdown {
  if (!Number.isSafeInteger(totalCentavos) || totalCentavos < 0) throw new Error(`deriveAmounts: invalid total centavos ${totalCentavos}`);
- const invoiceType = isCreditNoteCbteTipo(cbteTipo) ? invoiceTypeForCreditNote(cbteTipo) : cbteTipo;
+ const invoiceType = invoiceTypeForDocument(cbteTipo);
  if (invoiceType === 11) return {net:totalCentavos,iva:0,total:totalCentavos};
  return deriveTaxableAmounts(totalCentavos, taxRate);
 }

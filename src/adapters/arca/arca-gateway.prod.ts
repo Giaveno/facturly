@@ -27,7 +27,7 @@ import type {
   FECAEReq,
   IssueInvoiceResult,
 } from "@/ports/arca-gateway";
-import type { CondicionIVA } from "@/domain/policy";
+import { isDebitNoteCbteTipo, type CondicionIVA } from "@/domain/policy";
 import { WsfeClient, fecaReqToSolicitar } from "./wsfe";
 import { PadronA5Client } from "./padron";
 import { type TaCache, type TaCacheStore } from "./ta-cache";
@@ -136,6 +136,13 @@ export class ArcaGatewayProd implements ArcaGateway {
       if (error instanceof ArcaQueryError && error.diagnostic.category === "provider-errors" && error.diagnostic.providerCodes?.length === 1 && error.diagnostic.providerCodes[0] === 602) return null;
       if (error instanceof ArcaQueryError) throw new ArcaBusinessError("ARCA issuance outcome uncertain; read-only verification required", {stage:"issuance",category:error.diagnostic.category,providerCodes:error.diagnostic.providerCodes,httpStatus:error.diagnostic.httpStatus});
       throw error;
+    }
+    if (isDebitNoteCbteTipo(req.cbteTipo)) {
+      const expected = req.cbtesAsoc?.[0];
+      const found = existing.associatedInvoice;
+      if (!expected || req.cbtesAsoc?.length !== 1 || !found || expected.tipo !== found.tipo ||
+          expected.ptoVta !== found.ptoVta || expected.nro !== found.nro)
+        throw new ArcaBusinessError("No se pudo confirmar la factura asociada al débito.", { stage: "issuance", category: "malformed-response" });
     }
       if (existing.resultado === "A" && existing.emissionType === "CAE" && existing.cae !== null && existing.caeFchVto !== null &&
         existing.cbteNro === cbteNro && existing.ptoVta === req.ptoVta && existing.cbteTipo === req.cbteTipo &&

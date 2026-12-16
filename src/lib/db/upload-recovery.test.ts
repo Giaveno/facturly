@@ -35,6 +35,8 @@ function isJournal(value: unknown): value is Journal {
 
 function snapshotTables(tables: Record<string, unknown>, previousId: string, index: number) {
   const generated = generateDrizzleJson(tables, previousId).tables;
+  const types = generated["public.comprobantes"]?.checkConstraints.comprobantes_cbte_tipo_check;
+  if (types && index < 20) types.value = '"comprobantes"."cbte_tipo" IN (1, 3, 6, 8, 11, 13)';
   // Compare the serialized schema as of the migration, not later additions.
   const requests = generated["public.emission_requests"];
   if (requests && index < 19) Reflect.deleteProperty(requests.columns, "failed_at");
@@ -181,6 +183,14 @@ it("0017 snapshot matches the schema and preserves OCR records while requiring e
     const columns = await db.query<{ is_nullable: string }>("select is_nullable from information_schema.columns where table_name='invoices' and column_name='ocr_row_id'");
     expect(columns.rows).toEqual([{ is_nullable: "YES" }]);
   } finally { await db.close(); }
+});
+
+it("0020 extends 0019 with debit notes", async () => {
+  const folder = fileURLToPath(new URL("../../../drizzle/", import.meta.url));
+  const previous = await readSnapshot(`${folder}/meta/0019_snapshot.json`);
+  const current = await readSnapshot(`${folder}/meta/0020_snapshot.json`);
+  expect(current.prevId).toBe(previous.id);
+  expect(current.tables).toEqual(snapshotTables(schema, previous.id, 20));
 });
 
 it("0019 snapshot matches the current schema after 0018", async () => {

@@ -26,6 +26,14 @@ const base: InvoicePdfInput = {
 };
 
 describe("invoice PDF — RG 4892 QR + CAE + due date + Ley 27.618 legend", () => {
+  it.each([[2, 1, "A"], [7, 6, "B"], [12, 11, "C"]] as const)("identifies debit %i and its original invoice", async (cbteTipo, type, letter) => {
+    const model = buildInvoicePdfModel({ ...base, environment: "homologacion", cbteTipo,
+      associated: { cbteTipo: type, ptoVta: 1, cbteNro: 9 } });
+    expect(model.lines).toContainEqual({ label: "Comprobante", value: `NOTA DE DEBITO ${letter} (${String(cbteTipo).padStart(3, "0")})` });
+    expect(model.lines).toContainEqual({ label: "Comprobante asociado", value: `${type} 00001-00000009` });
+    expect(decodeQrPayload(model.qrUrl.slice(QR_BASE_URL.length)).tipoCmp).toBe(cbteTipo);
+    expect(Buffer.from(await renderInvoicePdf(model)).subarray(0, 4).toString()).toBe("%PDF");
+  });
   it("formats comprobante fiscal number as five-digit POS plus eight-digit number", () => {
     const model = buildComprobantePdfModel({
       empresaId: "00000000-0000-4000-8000-000000000001", issuerName: "ACME", issuerCuit: base.cuit,

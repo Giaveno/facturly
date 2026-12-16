@@ -95,8 +95,12 @@ function printableDate(date: string): string {
   return /^\d{8}$/.test(compact) ? `${compact.slice(6, 8)}/${compact.slice(4, 6)}/${compact.slice(0, 4)}` : date;
 }
 
-function comprobanteTitle(type: number): string {
-  const titles: Record<number, string> = { 1: "FACTURA A", 6: "FACTURA B", 11: "FACTURA C", 3: "NOTA DE CREDITO A", 8: "NOTA DE CREDITO B", 13: "NOTA DE CREDITO C" };
+function comprobanteTitle(type: CbteTipo): string {
+  const titles: Record<CbteTipo, string> = {
+    1: "FACTURA A", 6: "FACTURA B", 11: "FACTURA C",
+    2: "NOTA DE DEBITO A", 7: "NOTA DE DEBITO B", 12: "NOTA DE DEBITO C",
+    3: "NOTA DE CREDITO A", 8: "NOTA DE CREDITO B", 13: "NOTA DE CREDITO C",
+  };
   return `${titles[type] ?? "COMPROBANTE"} (${String(type).padStart(3, "0")})`;
 }
 

@@ -147,13 +147,19 @@ export function parseConsultation(xml: string): FecompConsultarResult {
     const concepto = b.optionalNumber(d.Concepto, 3);
     // WSFE returns empty optional service date elements for goods (Concepto 1).
     const serviceDate = (value: unknown) => value === undefined || (concepto === 1 && value === "") ? null : b.date(value);
+    const cbteTipo = b.optionalNumber(d.CbteTipo, 999);
+    const association = cbteTipo && [2, 7, 12].includes(cbteTipo) && d.CbtesAsoc && b.record(d.CbtesAsoc).CbteAsoc;
+    // Automatic debit-note recovery supports exactly one original invoice.
+    const original = association && !Array.isArray(association) ? b.record(association) : undefined;
     return { resultado: d.Resultado as string, cae, caeFchVto, cbteNro, emissionType,
+        ...(original ? { associatedInvoice: { tipo: b.numeric(original.Tipo, 999), ptoVta: b.numeric(original.PtoVta, 99999),
+            nro: b.numeric(original.Nro, 99999999) } } : {}),
         serviceFrom: serviceDate(d.FchServDesde),
         serviceTo: serviceDate(d.FchServHasta),
         paymentDue: serviceDate(d.FchVtoPago),
         condicionIvaReceptorId: b.optionalNumber(d.CondicionIVAReceptorId, 999), concepto,
         impTotConcCentavos: money(d.ImpTotConc), impOpExCentavos: money(d.ImpOpEx), impTribCentavos: money(d.ImpTrib),
-        ptoVta: b.optionalNumber(d.PtoVta, 99999), cbteTipo: b.optionalNumber(d.CbteTipo, 999),
+        ptoVta: b.optionalNumber(d.PtoVta, 99999), cbteTipo,
         docTipo: b.optionalNumber(d.DocTipo, 999), docNro: b.optionalNumber(d.DocNro, 99999999999, true),
         fechaEmision: d.CbteFch === undefined ? null : b.date(d.CbteFch),
         impTotalCentavos: money(d.ImpTotal), impNetoCentavos: money(d.ImpNeto), impIvaCentavos: money(d.ImpIVA), moneda, cotizacion };

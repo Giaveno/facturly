@@ -313,6 +313,25 @@ describe("arca-gateway.prod — composed ARCA gateway", () => {
     expect(metrics.snapshot().arca_duplicate).toBe(1);
   });
 
+  it.each([null, 8, 9])("verifies the associated invoice before recovering a debit note (%s)", async number => {
+    const { transport, ops } = wsfeTransport();
+    const gateway = new ArcaGatewayProd({
+      taCache: new TaCache({ wsaa: fakeWsaa().wsaa, store: inMemoryStore(), clock: () => FIXED_NOW }),
+      wsfe: new WsfeClient({ url: "offline", transport: {
+        async post(...args) {
+          const xml = await transport.post(...args);
+          const ref = number ? `<CbtesAsoc><CbteAsoc><Tipo>1</Tipo><PtoVta>1</PtoVta><Nro>${number}</Nro></CbteAsoc></CbtesAsoc>` : "";
+          return xml.replace("<CbteTipo>1</CbteTipo>", "<CbteTipo>2</CbteTipo>" + ref);
+        },
+      } }),
+      padron: new PadronA5Client({ url: "offline", transport: padronTransport().transport }), emissionsEnabled: false,
+    });
+    const result = gateway.consultInvoice({ ...REQ, cbteTipo: 2, cbtesAsoc: [{ tipo: 1, ptoVta: 1, nro: 9 }] });
+    if (number === 9) await expect(result).resolves.toMatchObject({ cbteNro: 7 });
+    else await expect(result).rejects.toThrow("asociada");
+    expect(ops).toEqual(["consultarComprobante"]);
+  });
+
   it("a lost-response retry replays the SAME cbteNro and NEVER solicits a second number", async () => {
     // C1: the caller retries cbteNro=7 after the response was lost. ARCA (which
     // already authorized 7) answers 10016; the gateway must recover the CAE via

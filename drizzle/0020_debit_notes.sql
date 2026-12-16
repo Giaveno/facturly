@@ -1,0 +1,2 @@
+ALTER TABLE "comprobantes" DROP CONSTRAINT "comprobantes_cbte_tipo_check";--> statement-breakpoint
+ALTER TABLE "comprobantes" ADD CONSTRAINT "comprobantes_cbte_tipo_check" CHECK ("comprobantes"."cbte_tipo" IN (1, 2, 3, 6, 7, 8, 11, 12, 13));

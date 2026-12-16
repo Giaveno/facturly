@@ -15,7 +15,7 @@ import { selectedBatchBinding } from "./batch-pilot-config";
 import { assertReviewedPilotInput, admitReviewedPilotRequest } from "./production-pilot";
 import { acquireExpiredSeriesClaim, acquireSeriesClaim, finishSeriesClaim, ownsSeriesClaim, SERIES_LEASE_MS, seriesKey } from "./series-claim";
 import { arcaTimeouts } from "@/adapters/arca/timeouts";
-import { creditNoteTypeFor, isCreditNoteCbteTipo, type InvoiceCbteTipo } from "@/domain/policy";
+import { creditNoteTypeFor, debitNoteTypeFor, isDebitNoteCbteTipo, isCreditNoteCbteTipo, type InvoiceCbteTipo, type CbteTipo } from "@/domain/policy";
 type SeriesClaim = typeof emissionSeriesClaims.$inferSelect;
 
 export const RECONCILIATION_NOT_FOUND_REASON = "ARCA no encontró el comprobante reservado; no se reemitirá automáticamente.";
@@ -34,7 +34,7 @@ export { EmissionConfigurationError, EmissionDisabledError };
 export interface ComprobanteEmissionInput extends Omit<ComprobanteValidationInput, "ambiente" | "estado" | "cae" | "caeVto"> {
   empresaId: string;
   idempotencyKey: string;
-  /** When present, emit a credit note against this approved invoice. */
+  /** When present, emit an adjustment note against this approved invoice. */
   comprobanteAsociadoId?: string;
 }
 export interface ComprobanteEmissionDeps {
@@ -131,23 +131,25 @@ export function uncertainGraceMs(environment: ComprobanteAmbiente | "production"
 }
 function taxRate(items: ComprobanteItem[]): number | null { return items.find((item) => item.alicuota !== 0)?.alicuota ?? 0; }
 
-type CreditNoteAssociation = { tipo: InvoiceCbteTipo; ptoVta: number; nro: number };
+type NoteAssociation = { tipo: InvoiceCbteTipo; ptoVta: number; nro: number };
 
 /** Pure mapping from a persisted comprobante row to its WSFE request. */
-function fecaAssociation(original: CreditNoteAssociation | undefined): Array<{ tipo: number; ptoVta: number; nro: number }> | undefined {
+function fecaAssociation(original: NoteAssociation | undefined): Array<{ tipo: number; ptoVta: number; nro: number }> | undefined {
   return original ? [{ tipo: original.tipo, ptoVta: original.ptoVta, nro: original.nro }] : undefined;
 }
 
-async function validateCreditNote(
+async function validateNote(
   db: Db,
   input: ComprobanteEmissionInput,
   validated: ComprobanteValidationInput & { emisorCondicionIva: NonNullable<ComprobanteValidationInput["emisorCondicionIva"]> },
-): Promise<CreditNoteAssociation | undefined> {
+): Promise<NoteAssociation | undefined> {
+  const debit = isDebitNoteCbteTipo(validated.cbteTipo);
   if (!input.comprobanteAsociadoId) {
+    if (debit) throw new ComprobanteEmissionError("La nota de débito requiere una factura original aprobada.");
     if (isCreditNoteCbteTipo(validated.cbteTipo)) throw new ComprobanteEmissionError("La nota de crédito requiere un comprobante original aprobado.");
     return undefined;
   }
-  if (!isCreditNoteCbteTipo(validated.cbteTipo)) throw new ComprobanteEmissionError("El comprobante asociado solo puede usarse en una nota de crédito.");
+  if (!debit && !isCreditNoteCbteTipo(validated.cbteTipo)) throw new ComprobanteEmissionError("Solo las notas de crédito o débito admiten factura asociada.");
   const [original] = await db.select().from(comprobantes).where(eq(comprobantes.id, input.comprobanteAsociadoId));
   if (!original || original.estado !== "aprobado" || original.cae == null || original.caeVto == null || original.cbteNro == null) {
     throw new ComprobanteEmissionError("El comprobante original debe estar aprobado por ARCA.");
@@ -159,17 +161,23 @@ async function validateCreditNote(
     throw new ComprobanteEmissionError("El comprobante original no pertenece al mismo ambiente o punto de venta.");
   }
   if (original.docTipo !== validated.docTipo || original.docNro !== validated.docNro || original.condicionIvaReceptor !== validated.condicionIvaReceptor) {
-    throw new ComprobanteEmissionError("La nota de crédito debe conservar el receptor del comprobante original.");
+    throw new ComprobanteEmissionError("La nota debe conservar el receptor del comprobante original.");
   }
   if (original.cbteTipo !== 1 && original.cbteTipo !== 6 && original.cbteTipo !== 11) {
     throw new ComprobanteEmissionError("El comprobante asociado debe ser una factura válida.");
   }
-  const expectedType = creditNoteTypeFor(original.cbteTipo as InvoiceCbteTipo);
+  if (debit) {
+    if (validated.cbteTipo !== debitNoteTypeFor(original.cbteTipo) || original.emisorCondicionIva !== validated.emisorCondicionIva)
+      throw new ComprobanteEmissionError("El tipo de nota de débito no coincide con la factura original.");
+    if (validated.fecha < original.fecha) throw new ComprobanteEmissionError("La nota de débito no puede ser anterior a la factura.");
+    return { tipo: original.cbteTipo, ptoVta: original.ptoVta, nro: original.cbteNro };
+  }
+  const expectedType = creditNoteTypeFor(original.cbteTipo);
   if (validated.cbteTipo !== expectedType) {
     throw new ComprobanteEmissionError(`El tipo de nota de crédito no coincide con el comprobante original (se esperaba ${expectedType}).`);
   }
   const approvedNotes = await db.select({ total: comprobantes.importeTotalCentavos }).from(comprobantes).where(and(
-    eq(comprobantes.comprobanteAsociadoId, original.id), eq(comprobantes.estado, "aprobado"),
+    eq(comprobantes.comprobanteAsociadoId, original.id), eq(comprobantes.estado, "aprobado"), inArray(comprobantes.cbteTipo, [3, 8, 13]),
   ));
   const cumulative = approvedNotes.reduce((sum, note) => sum + (note.total ?? 0), 0);
   if (cumulative + validated.importeTotalCentavos > original.importeTotalCentavos) {
@@ -183,11 +191,11 @@ type FiscalRequestFields = Pick<typeof comprobantes.$inferSelect,
   "concepto" | "serviceFrom" | "serviceTo" | "paymentDue" | "fecha" | "importeNetoCentavos" |
   "importeIvaCentavos" | "importeTotalCentavos" | "items">;
 
-export function comprobanteToFecaReq(row: FiscalRequestFields, original?: CreditNoteAssociation): FECAEReq {
+export function comprobanteToFecaReq(row: FiscalRequestFields, original?: NoteAssociation): FECAEReq {
   const docNro = Number(row.docNro);
   if (!Number.isSafeInteger(docNro)) throw new ComprobanteEmissionError("DocNro excede el rango admitido por WSFE.");
   return {
-    cuit: row.emisorCuit, ptoVta: row.ptoVta, cbteTipo: row.cbteTipo as 1 | 6 | 11, cbteNro: row.cbteNro!,
+    cuit: row.emisorCuit, ptoVta: row.ptoVta, cbteTipo: row.cbteTipo as CbteTipo, cbteNro: row.cbteNro!,
     receptorDocTipo: row.docTipo, receptorDocNro: docNro, condicionIvaReceptorId: row.condicionIvaReceptor,
     concepto: row.concepto === 2 || row.concepto === 3 ? row.concepto : 1,
     ...(row.concepto === 1 ? {} : { serviceFrom: row.serviceFrom ?? undefined, serviceTo: row.serviceTo ?? undefined, paymentDue: row.paymentDue ?? undefined }),
@@ -229,7 +237,7 @@ function assertSameReservation(row: typeof comprobantes.$inferSelect, draft: Ret
     throw new ComprobanteEmissionError(IDEMPOTENCY_CONFLICT_REASON);
   }
 }
-async function associationForRow(db: Db, row: typeof comprobantes.$inferSelect): Promise<CreditNoteAssociation | undefined> {
+async function associationForRow(db: Db, row: typeof comprobantes.$inferSelect): Promise<NoteAssociation | undefined> {
   if (!row.comprobanteAsociadoId) return undefined;
   const [original] = await db.select({ tipo: comprobantes.cbteTipo, ptoVta: comprobantes.ptoVta, nro: comprobantes.cbteNro })
     .from(comprobantes).where(eq(comprobantes.id, row.comprobanteAsociadoId));
@@ -389,12 +397,12 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
     if (existingPreflight.estado === "aprobado" || existingPreflight.estado === "rechazado") return resultFromRow(existingPreflight, false);
     if (existingPreflight.estado === "borrador") throw new ComprobanteEmissionError("El comprobante existente está en borrador y requiere aprobación explícita.");
     // Pending/incierto reservations must pass through the normal claim and
-    // reconciliation path. Returning here would strand a timed-out credit
+    // reconciliation path. Returning here would strand a timed-out
     // note forever and bypass the read-only FECompConsultar recovery.
   }
   // This read-side validation deliberately runs before any series claim or
-  // gateway operation: an invalid credit note must never contact ARCA.
-  await validateCreditNote(deps.db, input, validated);
+  // gateway operation: an invalid note must never contact ARCA.
+  await validateNote(deps.db, input, validated);
   const key = seriesKey(environment, validated.emisorCuit, validated.ptoVta, validated.cbteTipo);
   const owner = randomUUID();
 
@@ -433,10 +441,10 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
     }
     // A concurrent note may have completed, or reconciliation may just have
     // recovered its CAE. Recalculate the remaining credit under the series claim.
-    const creditAssociation = await validateCreditNote(deps.db, input, validated);
+    const noteAssociation = await validateNote(deps.db, input, validated);
     deps.assertIssuanceEnvironment?.();
     tracePhase("last_number");
-    const last = await deps.gateway.ultimoAutorizado(validated.emisorCuit, validated.ptoVta, validated.cbteTipo as 1 | 6 | 11);
+    const last = await deps.gateway.ultimoAutorizado(validated.emisorCuit, validated.ptoVta, validated.cbteTipo as CbteTipo);
     if (!Number.isInteger(last) || last < 0 || last >= 99_999_999) throw new ComprobanteEmissionError("FECompUltimoAutorizado devolvió un número inválido.");
     const cbteNro = last + 1;
     const [reserved] = await withSeriesLock(deps.db, key, async (tx) => {
@@ -468,7 +476,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
       let latest: number;
       try {
         tracePhase("last_number");
-        latest = await deps.gateway.ultimoAutorizado(validated.emisorCuit, validated.ptoVta, validated.cbteTipo as 1 | 6 | 11);
+        latest = await deps.gateway.ultimoAutorizado(validated.emisorCuit, validated.ptoVta, validated.cbteTipo as CbteTipo);
       } catch (error) {
         throw error;
       }
@@ -476,7 +484,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
       if (latest < last) throw new ComprobanteEmissionError("La numeración informada por ARCA retrocedió. Revisá la serie antes de continuar.");
       if (latest >= reserved.cbteNro!) {
         remoteNumberAdvanced = true;
-        const observed = deps.gateway.consultInvoice ? await deps.gateway.consultInvoice(comprobanteToFecaReq(reserved, creditAssociation)) : null;
+        const observed = deps.gateway.consultInvoice ? await deps.gateway.consultInvoice(comprobanteToFecaReq(reserved, noteAssociation)) : null;
         if (observed && isMatchingResult(reserved, observed) && observed.cae && observed.caeFchVto) {
           const approved = await persistById(deps.db, key, reserved.id, { estado: "aprobado", cae: observed.cae, caeVto: observed.caeFchVto, resultado: "A", errores: null });
           authorized = true;
@@ -485,7 +493,7 @@ async function emitComprobanteInner(deps: ComprobanteEmissionDeps, input: Compro
         throw new ComprobanteEmissionError(EMISSION_UNCERTAIN_REASON);
       }
       tracePhase("preparation");
-      const request = comprobanteToFecaReq(reserved, creditAssociation);
+      const request = comprobanteToFecaReq(reserved, noteAssociation);
       if (configuredEnvironment === "production") admitReviewedPilotRequest(request, input, env);
       deps.assertIssuanceEnvironment?.();
       const result = await deps.gateway.issueInvoice(request, async () => {

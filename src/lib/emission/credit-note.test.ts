@@ -24,6 +24,23 @@ describe("credit note emission", () => {
   function note(empresaId: string, originalId: string, key = `note-${originalId}`) {
     return { empresaId, idempotencyKey: key, comprobanteAsociadoId: originalId, emisorCuit: "20123456786", emisorCondicionIva: "ri" as const, cbteTipo: 3, ptoVta: 1, concepto: 1, docTipo: 99, docNro: "0", condicionIvaReceptor: 5, fecha: "2026-10-29", importeNetoCentavos: 100, importeIvaCentavos: 21, importeExentoCentavos: 0, importeTributosCentavos: 0, importeTotalCentavos: 121, items: [item] };
   }
+  it("keeps debit and credit sequences independent and never credits a debit as a prior refund", async () => {
+    const empresaId = await company();
+    const source = await original(empresaId);
+    const gateway = new ArcaGatewayFake(undefined, now);
+    const issue = vi.spyOn(gateway, "issueInvoice");
+    const deps = { db: handle.db, gateway, now, env: { ARCA_ENV: "homologacion", EMISSIONS_ENABLED: "true" } };
+    const debit = { ...note(empresaId, source.id, "debit"), cbteTipo: 2 };
+    await expect(emitComprobante(deps, { ...debit, comprobanteAsociadoId: undefined })).rejects.toThrow("factura original");
+    await expect(emitComprobante(deps, { ...debit, cbteTipo: 7 })).rejects.toThrow("tipo de nota");
+    await expect(emitComprobante(deps, { ...debit, docNro: "30710145764", docTipo: 80 })).rejects.toThrow("receptor");
+    expect(issue).not.toHaveBeenCalled();
+    expect(await emitComprobante(deps, debit)).toMatchObject({ cbteNro: 1, emitted: true });
+    expect(await emitComprobante(deps, debit)).toMatchObject({ cbteNro: 1, emitted: false });
+    expect(await emitComprobante(deps, note(empresaId, source.id))).toMatchObject({ cbteNro: 1, emitted: true });
+    expect(issue.mock.calls.map(([req]) => req.cbteTipo)).toEqual([2, 3]);
+    expect(issue.mock.calls[0]![0].cbtesAsoc).toEqual([{ tipo: 1, ptoVta: 1, nro: 1 }]);
+  });
   it("issues a mapped credit note and sends the CbtesAsoc reference", async () => {
     const empresaId = await company(); const source = await original(empresaId); const gateway = new ArcaGatewayFake(undefined, now); const issue = vi.spyOn(gateway, "issueInvoice");
     const result = await emitComprobante({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now }, note(empresaId, source.id));

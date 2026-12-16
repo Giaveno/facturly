@@ -20,8 +20,22 @@ export type CondicionIVA =
   | "exento"
   | "consumidorFinal";
 
-/** WSFE invoice and credit-note types supported by the application. */
-export type CbteTipo = 1 | 3 | 6 | 8 | 11 | 13;
+export type CbteTipo = InvoiceCbteTipo | CreditNoteCbteTipo | DebitNoteCbteTipo;
+export type DebitNoteCbteTipo = 2 | 7 | 12;
+
+export function isDebitNoteCbteTipo(value: number): value is DebitNoteCbteTipo {
+  return value === 2 || value === 7 || value === 12;
+}
+
+export function debitNoteTypeFor(type: InvoiceCbteTipo): DebitNoteCbteTipo {
+  return type === 1 ? 2 : type === 6 ? 7 : 12;
+}
+
+export function invoiceTypeForDocument(type: CbteTipo): InvoiceCbteTipo {
+  if (isCreditNoteCbteTipo(type)) return invoiceTypeForCreditNote(type);
+  if (isDebitNoteCbteTipo(type)) return type === 2 ? 1 : type === 7 ? 6 : 11;
+  return type;
+}
 
 export type InvoiceCbteTipo = 1 | 6 | 11;
 export type CreditNoteCbteTipo = 3 | 8 | 13;
@@ -121,7 +135,7 @@ export function cbteTipo(
  * Fiscal-transparency presentation requirements are a separate concern.
  */
 export function discriminatesIva(cbteTipo: CbteTipo): boolean {
-  return cbteTipo === FACTURA_A || cbteTipo === 3;
+  return invoiceTypeForDocument(cbteTipo) === FACTURA_A;
 }
 
 /**
@@ -137,5 +151,5 @@ export function requiresLey27618Legend(
   cbteTipo: CbteTipo,
   condicionIvaReceptorId: number,
 ): boolean {
-  return (cbteTipo === FACTURA_A || cbteTipo === 3) && condicionIvaReceptorId === RECEPTOR_IVA_MONOTRIBUTISTA;
+  return discriminatesIva(cbteTipo) && condicionIvaReceptorId === RECEPTOR_IVA_MONOTRIBUTISTA;
 }

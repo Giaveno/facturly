@@ -141,6 +141,13 @@
       "when": 1796562000000,
       "tag": "0019_emission_request_failed_attempt",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797378816261,
+      "tag": "0020_debit_notes",
+      "breakpoints": true
     }
   ]
 }

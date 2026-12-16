@@ -30,7 +30,7 @@ import { formatCentavos } from "@/domain/money";
 import { escapeXml, validateMonId } from "./xml";
 import type { FECAEReq } from "@/ports/arca-gateway";
 import { deriveAmounts } from "@/domain/amounts";
-import { invoiceTypeForCreditNote, isCreditNoteCbteTipo } from "@/domain/policy";
+import { invoiceTypeForDocument, isDebitNoteCbteTipo } from "@/domain/policy";
 
 /** WSFEv1 authentication header. */
 export interface WsfeAuth {
@@ -110,6 +110,7 @@ export interface FecaesolicitarResult {
 
 /** Parsed `FECompConsultar` result. */
 export interface FecompConsultarResult {
+  associatedInvoice?: { tipo: number; ptoVta: number; nro: number };
   serviceFrom?: string | null;
   serviceTo?: string | null;
   paymentDue?: string | null;
@@ -190,7 +191,13 @@ function envelope(operationBody: string): string {
  */
 export function fecaReqToSolicitar(req: FECAEReq): FecaesolicitarRequest {
   validateServiceDates(req.concepto ?? 1, req.fechaEmision, req.serviceFrom, req.serviceTo, req.paymentDue);
-  const invoiceType = isCreditNoteCbteTipo(req.cbteTipo) ? invoiceTypeForCreditNote(req.cbteTipo) : req.cbteTipo;
+  const invoiceType = invoiceTypeForDocument(req.cbteTipo);
+  if (isDebitNoteCbteTipo(req.cbteTipo)) {
+    const original = req.cbtesAsoc?.[0];
+    if (!original || req.cbtesAsoc?.length !== 1 || original.tipo !== invoiceType || original.ptoVta !== req.ptoVta ||
+        !Number.isSafeInteger(original.nro) || original.nro < 1 || original.nro > 99999999 || req.importeTotal <= 0)
+      throw new Error("La nota de débito requiere una factura asociada válida e importe positivo.");
+  }
   if (invoiceType === 6 && ![10.5,21,27].includes(req.taxRate ?? -1)) throw new Error("Factura B requires an explicit supported taxable rate");
   if (invoiceType === 11 && (req.importeIva !== 0 || req.importeNeto !== req.importeTotal)) throw new Error("Factura C cannot include IVA");
   const amounts = deriveAmounts(req.importeTotal, req.cbteTipo, req.taxRate);
@@ -275,7 +282,7 @@ export function buildFecaesolicitarEnvelope(
     `<ar:MonCotiz>${req.monCotiz}</ar:MonCotiz>` +
     `<ar:CondicionIVAReceptorId>${req.condicionIvaReceptorId}</ar:CondicionIVAReceptorId>` +
     (associated ? `<ar:CbtesAsoc>${associated}</ar:CbtesAsoc>` : "") +
-    (req.cbteTipo === 11 || req.cbteTipo === 13 ? "" : `<ar:Iva>${ivaItems}</ar:Iva>`) +
+    ([11, 12, 13].includes(req.cbteTipo) ? "" : `<ar:Iva>${ivaItems}</ar:Iva>`) +
     "</ar:FECAEDetRequest>" +
     "</ar:FeDetReq>" +
     "</ar:FeCAEReq>" +

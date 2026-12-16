@@ -33,7 +33,7 @@ for (const condicionIva of ["ri", "monotributista", "exento"] as const) {
       expect(invoice.cbteTipo).toBe(type);
       expect(fiscal.requiresLey27618Legend).toBe(condicionIva === "ri" && condition === "monotributista");
       const vat = rate === 21 ? 1736 : rate === 10.5 ? 950 : rate === 27 ? 2126 : 0;
-      for (const cbteTipo of [type, type + 2]) {
+      for (const cbteTipo of [type, type + 1, type + 2]) {
         const draft = validateComprobante({ ...invoice, cbteTipo });
         const original = cbteTipo === type ? undefined : { tipo: type, ptoVta: 2, nro: 9 } as const;
         const payload = fecaReqToSolicitar(comprobanteToFecaReq({ ...draft, cbteNro: 10,
@@ -43,7 +43,7 @@ for (const condicionIva of ["ri", "monotributista", "exento"] as const) {
         if (original) expect(payload.cbtesAsoc).toEqual([original]);
         if (concept !== 1) expect(payload).toMatchObject({ serviceFrom: date, serviceTo: date, fchVtoPago: date });
       }
-      expect(() => validateComprobante({ ...invoice, cbteTipo: type + 1 })).toThrow("CbteTipo no admitido");
+      expect(() => validateComprobante({ ...invoice, cbteTipo: 99 })).toThrow("CbteTipo no admitido");
     });
   }
 }
