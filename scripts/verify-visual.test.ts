@@ -33,9 +33,10 @@ function parsed(href: string) {
   return parseReviewQuery(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams));
 }
 
-test("sales preview uses isolated fixtures for every requested viewport", () => {
+test("sales and fiscal control previews use isolated fixtures for every requested viewport", () => {
   assert.ok(mocks.has("@/lib/reports/ledger"));
-  for (const size of ["1920,1080", "1440,900", "1366,768", "1280,720", "1024,768", "390,844"]) {
+  assert.ok(source.includes('"/control-fiscal"'));
+  for (const size of ["1920,1080", "1440,900", "1366,768", "1280,720", "1024,768", "820,1180", "768,1024", "430,932", "390,844", "360,800"]) {
     assert.ok(source.includes("[" + size + "]"));
   }
 });
