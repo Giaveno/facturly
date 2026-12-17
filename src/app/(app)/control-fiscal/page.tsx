@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { CircleCheck, RefreshCw, TriangleAlert } from "lucide-react";
 import type { fiscalControl } from "@/lib/emission/fiscal-alerts";
 import type { previewDebitNote } from "@/lib/emission/debit-note";
+import { AppSelect } from "@/components/ui/app-select";
 import styles from "./control.module.css";
 
 type Control = Awaited<ReturnType<typeof fiscalControl>>;
@@ -16,6 +17,7 @@ const endpoint = "/api/control-fiscal";
 export default function FiscalControlPage() {
   const [data, setData] = useState<Control>();
   const [error, setError] = useState("");
+  const [checking, setChecking] = useState(true);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -35,18 +37,28 @@ export default function FiscalControlPage() {
           setData(undefined);
         }
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(check, 60000);
+        if (!controller.signal.aborted) {
+          setChecking(false);
+          timer = setTimeout(check, 60000);
+        }
       }
     }
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [refresh]);
-  return <div className={styles.page}>
-    <header className={styles.header}>
-      <div><h1>Control fiscal</h1><p>Consulta local · Actualización cada minuto mientras esta pantalla esté abierta.</p></div>
-      <button className="button secondary" onClick={() => setRefresh(value => value + 1)}><RefreshCw size={15} />Actualizar</button>
+  return <main className={`page-content ${styles.page}`}>
+    <header className="page-heading">
+      <div><h1>Control fiscal</h1><p className="lede">Consulta local · Actualización cada minuto mientras esta pantalla esté abierta.</p></div>
+      <button className="button secondary" disabled={checking} onClick={() => {
+        setChecking(true);
+        setError("");
+        setRefresh(value => value + 1);
+      }}>
+        <RefreshCw size={15} aria-hidden="true" />
+        {checking ? "Actualizando…" : error ? "Reintentar" : "Actualizar"}
+      </button>
     </header>
-    {error ? <p role="alert">{error}</p> : !data ? <p role="status">Consultando el estado fiscal…</p> : <>
+    {error ? <p role="alert"><TriangleAlert size={17} aria-hidden="true" />{error}</p> : !data ? <p className="surface" role="status">Consultando el estado fiscal…</p> : <>
       <section className="surface">
         <div className={styles.header}><h2>Alertas de {data.environment === "production" ? "producción" : "homologación"}</h2>
           <small>Última consulta · {clock.format(new Date(data.checkedAt))} ART</small></div>
@@ -57,9 +69,9 @@ export default function FiscalControlPage() {
               <TriangleAlert size={17} /><span><strong>{alert.severity === "critical" ? "Prioridad alta" : "Aviso"}</strong> · {alert.message}</span>
             </p>)}</div>
       </section>
-      <DebitForm key={data.environment} control={data} />
+      <DebitForm key={JSON.stringify([data.environment, ...data.companies.map(company => company.id).sort()])} control={data} />
     </>}
-  </div>;
+  </main>;
 }
 
 function DebitForm({ control }: { control: Control }) {
@@ -85,30 +97,36 @@ function DebitForm({ control }: { control: Control }) {
   return <section className="surface">
     <h2>Simular nota de débito</h2>
     <p>Usá una factura aprobada de Facturly. Esta vista previa no guarda cambios, reserva números ni solicita CAE.</p>
-    <form onSubmit={submit} onChange={clear}>
+    {control.companies.length === 0 ? <div className="empty-state" role="status">
+      <strong>No hay empresas disponibles</strong>
+      <p>Para simular una nota necesitás una empresa emisora con una factura aprobada.</p>
+    </div> : <form onSubmit={submit} onChange={clear} aria-busy={busy}>
       <fieldset disabled={busy} className={styles.fields}>
-        <label className={styles.wide}>Empresa emisora<select name="company" required defaultValue="">
-          <option value="">Elegí una empresa</option>
-          {control.companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
-        </select></label>
-        <label>Factura original<select name="type" required defaultValue=""><option value="">Elegí el tipo</option>
-          <option value="1">Factura A</option><option value="6">Factura B</option><option value="11">Factura C</option></select></label>
+        <label className={styles.wide}>Empresa emisora
+          <AppSelect name="company" required disabled={busy} defaultValue="" placeholder="Elegí una empresa"
+            options={control.companies.map(company => ({ value: company.id, label: company.name }))} />
+        </label>
+        <label>Factura original
+          <AppSelect name="type" required disabled={busy} defaultValue="" placeholder="Elegí el tipo" options={[
+            { value: "1", label: "Factura A" }, { value: "6", label: "Factura B" }, { value: "11", label: "Factura C" },
+          ]} />
+        </label>
         <label>Punto de venta<input name="point" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="00002" required /></label>
         <label>Número de factura<input name="number" inputMode="numeric" pattern="[0-9]{1,8}" placeholder="00000001" required /></label>
         <label>Fecha del hecho<input name="eventDate" type="date" required /></label>
         <label className={styles.wide}>Total adicional en pesos (IVA incluido si corresponde)<input name="amount" inputMode="decimal" placeholder="0,00" required /></label>
-        <label className={styles.wide}>Motivo del ajuste<input name="reason" maxLength={250} required placeholder="Ej. Diferencia de precio" /></label>
+        <label className={styles.full}>Motivo del ajuste<input name="reason" maxLength={250} required placeholder="Ej. Diferencia de precio" /></label>
       </fieldset>
       <button className="button" disabled={busy}>{busy ? "Validando…" : "Ver nota sin emitir"}</button>
-    </form>
-    {problem && <p role="alert">{problem}</p>}
+    </form>}
+    {problem && <p role="alert"><TriangleAlert size={17} aria-hidden="true" />{problem}</p>}
     {preview && <div className={styles.result} role="status">
-      <h3>Nota de débito {preview.type === 2 ? "A" : preview.type === 7 ? "B" : "C"} · Sin validez fiscal</h3>
+      <div className={styles.header}><h3>Nota de débito {preview.type === 2 ? "A" : preview.type === 7 ? "B" : "C"}</h3><strong>Sin validez fiscal</strong></div>
       <p>{preview.issuer} · Factura {String(preview.original.point).padStart(5, "0")}-{String(preview.original.number).padStart(8, "0")}</p>
       <p>{preview.reason} · Hecho del {printable(preview.eventDate)} · Nota del {printable(preview.date)}</p>
       {preview.serviceFrom && preview.serviceTo && preview.paymentDue && <p>Servicio del {printable(preview.serviceFrom)} al {printable(preview.serviceTo)} · Pago hasta {printable(preview.paymentDue)}</p>}
       <p>Neto {pesos.format(preview.net / 100)} · {preview.type === 12 ? "Sin IVA discriminado" : `IVA (${preview.rate}%) ${pesos.format(preview.iva / 100)}`}</p>
-      <strong>Total adicional {pesos.format(preview.total / 100)}</strong>
+      <strong className={styles.total}>Total adicional {pesos.format(preview.total / 100)}</strong>
     </div>}
   </section>;
 }

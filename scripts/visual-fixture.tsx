@@ -1,3 +1,4 @@
+import FiscalControlPage from "../src/app/(app)/control-fiscal/page";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import AppLayout from "../src/app/(app)/layout";
@@ -26,6 +27,7 @@ const pages: Record<string, () => Promise<React.JSX.Element>> = {
     { invoiceId: "synthetic-eligible", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 1, importeTotalCentavos: 100, canConsult: true },
     { invoiceId: "synthetic-disabled", status: "EMITTING", cuit: "20123456786", ptoVta: 1, cbteTipo: 11, cbteNro: 2, importeTotalCentavos: 100, canConsult: false },
   ]} /></main>,
+  "/control-fiscal": async () => <FiscalControlPage />,
   "/clients": ClientsPage,
   "/invoices": () => InvoicesPage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search))) }),
   "/reports": () => ReportsPage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search))) }),

@@ -539,14 +539,84 @@ try {
   }
   console.log("PASS custom listbox, keyboard, focus, required validation, FormData, empty option, change propagation, reset, disabled and scroll/clipping");
 
-  for (const [width,height] of [[1920,1080],[1440,900],[1366,768],[1280,720],[1024,768],[390,844]]) {
+  const fiscalGet = "GET /api/control-fiscal";
+  const fiscalPost = "POST /api/control-fiscal";
+  const fiscal = {
+    environment: "homologacion", checkedAt: "2026-12-10T13:30:00Z", expires: "2026-12-18T13:30:00Z",
+    companies: companies.map(({ id, razonSocial }) => ({ id, name: razonSocial })),
+    alerts: [
+      { code: "pending", severity: "critical", message: "Hay comprobantes pendientes de verificación." },
+      { code: "expiry", severity: "warning", message: "El certificado vence en 8 días." },
+    ],
+  };
+  actionResponses.set(fiscalGet, { status: 503, json: { error: "Consulta no disponible" } });
+  const releaseCheck = holdResponse(fiscalGet);
+  await page.goto("http://127.0.0.1:4179/control-fiscal");
+  const control = page.locator("main.page-content");
+  await expect(control.getByRole("status")).toContainText("Consultando");
+  releaseCheck();
+  await expect(control.getByRole("alert")).toContainText("Consulta no disponible");
+  actionResponses.set(fiscalGet, { status: 200, json: { ...fiscal, companies: [], alerts: [] } });
+  await control.getByRole("button", { name: "Reintentar" }).click();
+  await expect(control.getByText("Sin alertas locales pendientes")).toBeVisible();
+  await expect(control.getByText("No hay empresas disponibles")).toBeVisible();
+  await expect(control.locator("form")).toHaveCount(0);
+  actionResponses.set(fiscalGet, { status: 200, json: fiscal });
+
+  async function checkDebitPreview(width) {
+    const previousWrites = writes.length;
+    const form = control.locator("form");
+    await form.getByRole("combobox", { name: "Empresa emisora" }).click();
+    await page.getByRole("option", { name: companies[0].razonSocial }).click();
+    await form.getByRole("combobox", { name: "Factura original" }).click();
+    await page.getByRole("option", { name: "Factura A" }).click();
+    const fields = { point: "3", number: "1842", eventDate: "2026-12-10", amount: "121", reason: "Diferencia de precio" };
+    for (const [name, value] of Object.entries(fields)) await form.locator("[name=" + name + "]").fill(value);
+    const submit = form.getByRole("button", { name: "Ver nota sin emitir" });
+    actionResponses.set(fiscalPost, { status: 422, json: { error: "Factura no encontrada" } });
+    const releasePreview = holdResponse(fiscalPost);
+    await submit.click();
+    await expect(form.getByRole("button", { name: "Validando…" })).toBeDisabled();
+    releasePreview();
+    await expect(control.getByRole("alert")).toContainText("Factura no encontrada");
+    assert.deepEqual(JSON.parse(writes.at(-1).body), { ...fields, company: companies[0].id, type: 1, point: 3, number: 1842 });
+    actionResponses.set(fiscalPost, { status: 200, json: {
+      environment: fiscal.environment, issuer: companies[0].razonSocial, type: 2, original: { point: 3, number: 1842 },
+      eventDate: fields.eventDate, date: fields.eventDate, reason: fields.reason, net: 10000, iva: 2100, total: 12100, rate: 21,
+    } });
+    await submit.click();
+    await expect(control.getByRole("status")).toContainText("Sin validez fiscal");
+    await expect(control.getByRole("status")).toContainText("121,00");
+    assert.ok(await control.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    assert.deepEqual(writes.splice(previousWrites).map(write => write.method + " " + write.path), [fiscalPost, fiscalPost]);
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await page.screenshot({ path: path.join(output, `debit-preview-${width}.png`), fullPage: true });
+    if (width === 1920) {
+      const refresh = control.getByRole("button", { name: "Actualizar" });
+      actionResponses.set(fiscalGet, { status: 200, json: { ...fiscal, companies: [] } });
+      await refresh.click();
+      await expect(control.getByText("No hay empresas disponibles")).toBeVisible();
+      actionResponses.set(fiscalGet, { status: 200, json: fiscal });
+      await refresh.click();
+      await expect(form.locator("[name=amount]")).toHaveValue("");
+    } else {
+      await form.locator("[name=amount]").fill("122");
+    }
+    await expect(control.getByText(/Sin validez fiscal/)).toHaveCount(0);
+  }
+
+  for (const [width,height] of [[1920,1080],[1440,900],[1366,768],[1280,720],[1024,768],[820,1180],[768,1024],[430,932],[390,844],[360,800]]) {
     await page.setViewportSize({ width, height });
-    for (const route of ["/", "/batches", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login", "/invoice-import", "/reports", "/dashboard"]) {
+    for (const route of ["/", "/batches", "/review", "/clients", "/invoices", "/credentials", "/cuit-lookup", "/emission", "/login", "/invoice-import", "/reports", "/dashboard", "/control-fiscal"]) {
       const scope = route === "/reports" || route === "/dashboard" ? "?company=" + companies[0].id : "";
       await page.goto(`http://127.0.0.1:4179${route}${scope}`);
       await page.locator("h1").waitFor();
       await page.keyboard.press("Tab");
       assert.ok(await page.evaluate(() => document.activeElement !== document.body && document.activeElement.matches(":focus-visible")), "Keyboard focus " + route);
+      if (route === "/control-fiscal") {
+        await expect(control.getByText("Prioridad alta")).toBeVisible();
+        await expect(control.getByText("Aviso", { exact: true })).toBeVisible();
+      }
       if (route === "/reports") {
         const table = page.getByRole("region", {name:"Historial de ventas"});
         await expect(table.locator("tbody tr")).toHaveCount(25);
@@ -586,6 +656,7 @@ try {
         await page.keyboard.press("Escape");
         await expect(visibleSelect).toBeFocused();
       }
+      if (route === "/control-fiscal") await checkDebitPreview(width);
       console.log(`PASS layout ${route} ${width}px`);
     }
   }
