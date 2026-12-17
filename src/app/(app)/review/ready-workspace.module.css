@@ -1,5 +1,5 @@
 .page { max-width: 1440px; }
-.heading { display: flex; align-items: start; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+.heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
 .heading h1 { margin: 8px 0; }
 .heading p { max-width: 720px; }
 .kicker { font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); }

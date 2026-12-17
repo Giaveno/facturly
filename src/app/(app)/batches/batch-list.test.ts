@@ -25,6 +25,9 @@ describe("batch list", () => {
   it.each([false, true])("renders mixed progress and retains emission gates including closed=%s", (closed) => {
     const html = renderToStaticMarkup(createElement(BatchList, { downloadableBatchIds: [], environment: "homologacion", batches: [{ id: "mixed", name: "Mixed", company: "Synthetic", clientId: "synthetic", createdAt: new Date("2026-04-01T12:00:00Z"), closedAt: closed ? new Date("2026-04-02T12:00:00Z") : null, closed, ticketCount: 20, counts: { pending: 4, reviewed: 2, ready: 3, processing: 1, problems: 1, rejected: 2, history: 7 } }] }));
     expect(html).toContain("9 de 20 finalizados");
+    expect(html).toContain("/review?batch=mixed&amp;status=problems");
+    expect(html).toContain("/review?batch=mixed&amp;status=ready");
+    expect(html).toContain("/reports?company=synthetic&amp;batch=mixed");
     expect(html).toContain("3 por emitir");
     expect(html).toContain('style="width:45%"');
     expect(html).toContain('style="width:15%"');

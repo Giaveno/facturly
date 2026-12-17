@@ -1,0 +1,13 @@
+.reports { display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.filters { display: grid; gap: 12px; align-items: end; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
+.filters label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; font-size: .875rem; font-weight: 600; min-width: 0; }
+.reports :global(.empty-state) { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.reports :global(.empty-state) a { justify-self: start; }
+.filters :is(input, select, button) { background: white; color: inherit; min-width: 0; width: 100%; border: 1px solid #b8c6d6; border-radius: 8px; padding: 9px; font: inherit; }
+.filters > button { background: #193e69; color: white; cursor: pointer; }
+.links { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.reports :is(a,summary) { color: #135693; cursor: pointer; text-decoration: underline; }
+.reports :focus-visible { outline: 3px solid #2468b1; outline-offset: 2px; }
+.reports summary { padding-block: 8px; }
+.reports td { overflow-wrap: anywhere; }
+.reports h2 { font-size: 1.125rem; }

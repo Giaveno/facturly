@@ -70,8 +70,8 @@ export async function countApprovedComprobantes(db: Db): Promise<number> {
  * issued invoice and MUST NOT appear here; it belongs to a different surface
  * (or nowhere), never silently presented as issued.
  */
-export async function listIssuedInvoices(db: Db): Promise<IssuedInvoiceRow[]> {
-  return db
+export async function listIssuedInvoices(db: Db, page?: {limit: number; offset: number}): Promise<IssuedInvoiceRow[]> {
+  const query = db
     .select({
       invoiceId: invoices.id,
       rowId: ocrRows.id,
@@ -91,7 +91,8 @@ export async function listIssuedInvoices(db: Db): Promise<IssuedInvoiceRow[]> {
     .innerJoin(photos, eq(ocrRows.photoId, photos.id))
     .innerJoin(batches, eq(photos.batchId, batches.id))
     .where(isNotNull(issuedInvoices.cae))
-    .orderBy(issuedInvoices.createdAt);
+    .orderBy(issuedInvoices.createdAt, issuedInvoices.id);
+  return page ? query.limit(page.limit).offset(page.offset) : query;
 }
 
 /**

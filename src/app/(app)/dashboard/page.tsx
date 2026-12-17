@@ -19,6 +19,7 @@ import { DashboardFilters } from "./dashboard-filters";
 import { DashboardEvolution } from "./dashboard-evolution";
 import { getDashboardActivity, type DashboardActivityResult } from "@/lib/dashboard/activity";
 import { DashboardActivity } from "./dashboard-activity";
+import { companySummary } from "./company-summary";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +40,13 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   const activity: DashboardActivityResult = query.status === "ready"
     ? await Promise.resolve().then(() => getDashboardActivity(getDb())).catch((): DashboardActivityResult => ({ status: "unavailable" }))
     : { status: "unavailable" };
+  const summary = selectedCompany && query.status === "ready" && scoped.status === "ready"
+    ? await Promise.resolve().then(() => companySummary(getDb(), selectedCompany, query.month, asOf))
+      .catch(() => {
+        console.error("Dashboard company summary unavailable");
+        return <p role="status">No se pudo cargar la comparación mensual.</p>;
+      })
+    : null;
   return <main className={`page-content ${styles.dashboard}`}>
     <header className={styles.heading}><div><p className={styles.eyebrow}>{asOf ? new Intl.DateTimeFormat("es-AR", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${asOf}T12:00:00Z`)) : "Corte no disponible"}</p><h1>Tu estudio, en orden.</h1><p className={styles.subtitle}>Todas tus empresas, cada comprobante y el próximo paso.</p></div><div className={styles.actions}>
       {query.status === "ready" ? <Link className={styles.button} href={companyHref("/", selectedCompany)}><Upload aria-hidden="true" />Cargar comprobantes</Link> : null}
@@ -47,6 +55,7 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
     <DashboardFilters companies={companies} query={query} asOf={asOf} />
     {query.status === "ready" ? <>
       <DashboardKpis model={model} company={selectedCompany} companyName={companyName} />
+      {summary}
       <div className={styles.mainGrid}>
         <DashboardEvolution model={buildDashboardEvolution(scoped)} />
         <DashboardNextStep model={model} company={selectedCompany} />

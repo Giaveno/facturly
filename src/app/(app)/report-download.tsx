@@ -17,7 +17,7 @@ export function MonthlyReport({ companyId }: { companyId: string }) {
   </div>;
 }
 
-export function ReportDownload({ query, label }: { query: string; label: string }) {
+export function ReportDownload({ query, label, sales }: { query: string; label: string; sales?: boolean }) {
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   const [pending, setPending] = useState(false);
@@ -30,7 +30,7 @@ export function ReportDownload({ query, label }: { query: string; label: string 
     setPending(true);
     setError("");
     try {
-      const response = await fetch("/api/reports?" + query, { signal: controller.signal });
+      const response = await fetch((sales ? "/api/reports/sales?" : "/api/reports?") + query, { signal: controller.signal });
       if (response.status === 404) return setError("No hay comprobantes para esta selección.");
       if (response.status === 409) return setError("Hay datos fiscales inconsistentes. Revisá el historial de la empresa.");
       if (!response.ok || response.headers.get("content-type") !== "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {

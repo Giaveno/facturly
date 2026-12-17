@@ -3,7 +3,7 @@
 import React, { useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Building2, ChartNoAxesCombined, ChevronRight, FileCheck2, FilePlus2, FileText, Menu, Search, Settings2, Upload, X } from "lucide-react";
+import { Building2, ChartNoAxesCombined, ChevronRight, FileCheck2, FilePlus2, FileText, Menu, Search, Settings2, ShieldCheck, Upload, X } from "lucide-react";
 import LogoutButton from "./logout-button";
 import { useCompanyContext } from "./company-context";
 
@@ -14,6 +14,7 @@ const links = [
   { href: "/batches", label: "Lotes", icon: FileText },
   { href: "/review", label: "Revisión", icon: FileCheck2 },
   { href: "/invoices", label: "Facturas", icon: FileText },
+  { href: "/control-fiscal", label: "Control fiscal", icon: ShieldCheck },
   { href: "/emission", label: "Emitir comprobante", icon: FilePlus2 },
   { href: "/clients", label: "Clientes", icon: Building2 },
   { href: "/cuit-lookup", label: "Consulta de CUIT", icon: Search },
