@@ -4,12 +4,12 @@ vi.mock("@/lib/auth/session", () => ({ requireAccountantSession: vi.fn(), isUnau
 vi.mock("@/lib/db/client", () => ({ getDb: vi.fn() }));
 vi.mock("@/lib/db/schema", () => ({ clients: { id: "id", cuit: "cuit", condicionIva: "condicionIva" }, comprobantes: { empresaId: "empresaId", id: "id", estado: "estado", cbteTipo: "cbteTipo", cbteNro: "cbteNro", cae: "cae", caeVto: "caeVto", errores: "errores", ambiente: "ambiente", createdAt: "createdAt" } }));
 vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: vi.fn() }));
-vi.mock("@/lib/emission/comprobante-emission-service", () => ({ emitComprobante: vi.fn(), ComprobanteEmissionError: class ComprobanteEmissionError extends Error {}, SERIES_BLOCKED_MESSAGE: "serie bloqueada, pendiente de conciliación", RECONCILIATION_UNCERTAIN_REASON: "incertain" }));
+vi.mock("@/lib/emission/comprobante-emission-service", () => ({ emitComprobante: vi.fn(), ComprobanteEmissionError: class ComprobanteEmissionError extends Error {}, SERIES_BLOCKED_MESSAGE: "serie bloqueada, pendiente de conciliación", RECONCILIATION_UNCERTAIN_REASON: "incertain", RECONCILIATION_NOT_FOUND_REASON: "ARCA no encontró el comprobante reservado." }));
 
 import { GET, POST } from "@/app/api/comprobantes/route";
 import { requireAccountantSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/client";
-import { emitComprobante } from "@/lib/emission/comprobante-emission-service";
+import { emitComprobante, RECONCILIATION_NOT_FOUND_REASON } from "@/lib/emission/comprobante-emission-service";
 
 const request = (body: unknown, headers: Record<string, string> = {}) => new Request("http://app.example.com/api/comprobantes", { method: "POST", body: JSON.stringify(body), headers: { host: "app.example.com", ...headers } });
 const listingRequest = (url: string) => new Request(url, { headers: { host: "app.example.com" } });
@@ -35,6 +35,12 @@ describe("comprobantes route", () => {
     expect(vi.mocked(emitComprobante).mock.calls[0]?.[0].environment).toBeUndefined();
   });
   it("returns blocked series as an explicit non-retryable outcome", async () => { vi.mocked(emitComprobante).mockRejectedValue(new Error("serie bloqueada, pendiente de conciliación")); const response = await POST(request({ empresaId: companyId, idempotencyKey: "stable" })); const body = await response.json(); expect(response.status).toBe(409); expect(body.code).toBe("SERIES_BLOCKED"); expect(body.status).toBe("incierto"); });
+  it("reports an inconclusive lookup as blocked instead of rejected", async () => {
+    vi.mocked(emitComprobante).mockRejectedValue(new Error(RECONCILIATION_NOT_FOUND_REASON));
+    const response = await POST(request({ empresaId: companyId, idempotencyKey: "stable" }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "SERIES_BLOCKED", status: "incierto" });
+  });
   it("maps disabled configuration separately from an ARCA rejection", async () => {
     const error = Object.assign(new Error("La emisión está deshabilitada en este servidor (configuración)"), { code: "EMISSIONS_DISABLED" });
     vi.mocked(emitComprobante).mockRejectedValue(error);

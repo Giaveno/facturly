@@ -9,7 +9,7 @@ import { clients, comprobantes } from "@/lib/db/schema";
 import { requireAccountantSession, isUnauthorizedError } from "@/lib/auth/session";
 import { assertSameOrigin, isForbiddenOriginError } from "@/lib/auth/origin";
 import { buildArcaGateway } from "@/lib/emission/gateway";
-import { emitComprobante, ComprobanteEmissionError, SERIES_BLOCKED_MESSAGE, RECONCILIATION_UNCERTAIN_REASON } from "@/lib/emission/comprobante-emission-service";
+import { emitComprobante, ComprobanteEmissionError, SERIES_BLOCKED_MESSAGE, RECONCILIATION_UNCERTAIN_REASON, RECONCILIATION_NOT_FOUND_REASON } from "@/lib/emission/comprobante-emission-service";
 import { ArcaError } from "@/adapters/arca/errors";
 
 function errorJson(status: number, error: string, correlationId: string, extra: Record<string, unknown> = {}) {
@@ -59,7 +59,8 @@ export async function POST(req: Request): Promise<Response> {
     if (configurationCode === "EMISSIONS_DISABLED") return errorJson(503, message, correlationId, { code: configurationCode, status: "deshabilitada" });
     if (configurationCode === "EMISSIONS_HOMOLOGATION_REQUIRED") return errorJson(503, message, correlationId, { code: configurationCode, status: "bloqueada" });
     const arca = err instanceof ArcaError ? { code: err.code, message: err.message, stage: err.stage, category: err.category, providerCodes: err.providerCodes } : undefined;
-    const blocked = message === SERIES_BLOCKED_MESSAGE || message === RECONCILIATION_UNCERTAIN_REASON || /incierto|conciliaci/i.test(message);
+    const blocked = message === SERIES_BLOCKED_MESSAGE || message === RECONCILIATION_UNCERTAIN_REASON ||
+      message === RECONCILIATION_NOT_FOUND_REASON || /incierto|conciliaci/i.test(message);
     const fiscal = arca ? `Rechazo ARCA${arca.code ? ` (${arca.code})` : ""}: ${arca.message}` : message;
     return errorJson(blocked ? 409 : err instanceof ComprobanteEmissionError ? 422 : 500, fiscal, correlationId, { code: blocked ? "SERIES_BLOCKED" : arca?.code, status: blocked ? "incierto" : undefined, arca });
   }

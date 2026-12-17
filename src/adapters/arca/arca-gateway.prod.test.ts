@@ -313,6 +313,22 @@ describe("arca-gateway.prod — composed ARCA gateway", () => {
     expect(metrics.snapshot().arca_duplicate).toBe(1);
   });
 
+  it("returns no evidence for WSFE 602 without sending a new request for authorization", async () => {
+    const { transport, ops } = wsfeTransport();
+    const gateway = new ArcaGatewayProd({
+      taCache: new TaCache({ wsaa: fakeWsaa().wsaa, store: inMemoryStore(), clock: () => FIXED_NOW }),
+      wsfe: new WsfeClient({ url: "offline", transport: {
+        async post(...args) {
+          const xml = await transport.post(...args);
+          return xml.replace(/<ResultGet>.*<\/ResultGet>/, "<Errors><Err><Code>602</Code><Msg>Sin resultados</Msg></Err></Errors>");
+        },
+      } }),
+      padron: new PadronA5Client({ url: "offline", transport: padronTransport().transport }), emissionsEnabled: false,
+    });
+    await expect(gateway.consultInvoice(REQ)).resolves.toBeNull();
+    expect(ops).toEqual(["consultarComprobante"]);
+  });
+
   it.each([null, 8, 9])("verifies the associated invoice before recovering a debit note (%s)", async number => {
     const { transport, ops } = wsfeTransport();
     const gateway = new ArcaGatewayProd({

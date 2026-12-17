@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestDb } from "@/test-support/test-db";
+import { clients, comprobantes } from "@/lib/db/schema";
+import { buildArcaGateway } from "@/lib/emission/gateway";
 vi.mock("@/lib/auth/session", () => ({ requireAccountantSession: vi.fn(), isUnauthorizedError: (e: unknown) => e instanceof Error && e.message === "unauthorized" }));
 vi.mock("@/lib/db/client", () => ({ getDb: vi.fn() }));
 vi.mock("@/lib/emission/gateway", () => ({ buildArcaGateway: vi.fn(() => ({})) }));
@@ -13,6 +16,36 @@ const request = (headers = {}) => new Request(`http://app.test/api/comprobantes/
 const context = { params: Promise.resolve({ id }) };
 const db = (rows: unknown[]) => ({ select: () => ({ from: () => ({ where: async () => rows }) }) });
 describe("read-only comprobante verification route", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("filters by server environment and company before building a gateway", async () => {
+    const handle = await createTestDb();
+    try {
+      vi.mocked(getDb).mockReturnValue(handle.db as never);
+      vi.stubEnv("EMISSIONS_ENABLED", "false");
+      const cuit = "20123456786";
+      await handle.db.insert(clients).values({ id: empresaId, cuit, razonSocial: "Prueba", ptoVta: 1, condicionIva: "ri" });
+      await handle.db.insert(comprobantes).values({
+        id, empresaId, ambiente: "produccion", estado: "incierto", emisorCuit: cuit, emisorCondicionIva: "ri",
+        cbteTipo: 1, ptoVta: 1, cbteNro: 1, docTipo: 99, docNro: "0", condicionIvaReceptor: 5,
+        fecha: "2026-10-29", importeNetoCentavos: 100, importeIvaCentavos: 21, importeExentoCentavos: 0,
+        importeTributosCentavos: 0, importeTotalCentavos: 121, idempotencyKey: "verify-production",
+      });
+      vi.stubEnv("ARCA_ENV", "homologacion");
+      expect((await POST(request(), context)).status).toBe(404);
+      vi.stubEnv("ARCA_ENV", "production");
+      expect((await POST(request({ "x-empresa-id": id }), context)).status).toBe(404);
+      expect(buildArcaGateway).not.toHaveBeenCalled();
+      vi.mocked(verifyComprobante).mockResolvedValue({ id, estado: "aprobado", emitted: false } as never);
+      expect((await POST(request(), context)).status).toBe(200);
+      expect(verifyComprobante).toHaveBeenCalledWith(expect.objectContaining({ environment: "production" }), id, empresaId);
+      await handle.db.update(comprobantes).set({ ambiente: "homologacion" });
+      expect((await POST(request(), context)).status).toBe(404);
+      vi.stubEnv("ARCA_ENV", "homologacion");
+      expect((await POST(request(), context)).status).toBe(200);
+      expect(verifyComprobante).toHaveBeenLastCalledWith(expect.objectContaining({ environment: "homologacion" }), id, empresaId);
+      expect(buildArcaGateway).toHaveBeenCalledTimes(2);
+    } finally { await handle.close(); }
+  });
   beforeEach(() => { vi.clearAllMocks(); vi.mocked(requireAccountantSession).mockResolvedValue(undefined); vi.mocked(getDb).mockReturnValue(db([{ id }]) as never); });
   it("rejects unauthenticated and cross-origin calls before accessing ARCA", async () => {
     vi.mocked(requireAccountantSession).mockRejectedValue(new Error("unauthorized"));

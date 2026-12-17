@@ -20,6 +20,7 @@ import {
   SERIES_BLOCKED_MESSAGE,
 } from "./comprobante-emission-service";
 import { acquireSeriesClaim, finishSeriesClaim, seriesKey } from "./series-claim";
+import { recoverCanonicalSeries } from "./review-emission-service";
 
 describe("comprobante emission service", () => {
   let handle: Awaited<ReturnType<typeof createTestDb>>;
@@ -81,7 +82,7 @@ describe("comprobante emission service", () => {
       ultimoAutorizado: base.ultimoAutorizado.bind(base),
       consultInvoice: async () => {
         await handle.db.update(emissionSeriesClaims).set({ leaseExpiresAtMs: 2_000, uncertainSinceMs: 2_000 }).where(eq(emissionSeriesClaims.seriesKey, key));
-        return null;
+        return { cbteNro: 1, cae: "70000000000001", caeFchVto: "2026-11-08" };
       },
       issueInvoice: async () => { throw new Error("must not issue"); },
     };
@@ -113,8 +114,9 @@ describe("comprobante emission service", () => {
     if (exists) await base.issueInvoice({ ...input(empresa), cuit: "20123456786", cbteNro: 1, receptorDocTipo: 99, receptorDocNro: 0, condicionIvaReceptorId: 5, receptorRazonSocial: "", fechaEmision: "2026-10-29", fechaVto: "2026-10-29", moneda: "PES", cotizacion: 1, importeNeto: 100, importeIva: 21, importeTotal: 121 } as never);
     const consult = vi.spyOn(base, "consultInvoice");
     const issue = vi.spyOn(base, "issueInvoice");
-    const result = await verifyComprobante({ db: handle.db, gateway: base, now, uncertainGraceMs: 0, env: { ARCA_ENV: "homologacion" } }, target.id, empresa);
-    expect(result.estado).toBe(exists ? "aprobado" : "rechazado");
+    const result = verifyComprobante({ db: handle.db, gateway: base, now, uncertainGraceMs: 0, env: { ARCA_ENV: "homologacion" } }, target.id, empresa);
+    if (exists) await expect(result).resolves.toMatchObject({ estado: "aprobado" });
+    else await expect(result).rejects.toThrow(RECONCILIATION_NOT_FOUND_REASON);
     expect(consult).toHaveBeenCalledTimes(1);
     expect(consult.mock.calls[0]?.[0].cbteNro).toBe(1);
     expect(issue).not.toHaveBeenCalled();
@@ -145,9 +147,9 @@ describe("comprobante emission service", () => {
     const [invoice] = await handle.db.insert(invoices).values({ clientId: empresa, ocrRowId: ocr!.id }).returning();
     await handle.db.insert(issuedInvoices).values({ invoiceId: invoice!.id, cuit: "20123456786", ptoVta: 1, cbteTipo: 1, cbteNro: 2, importeTotalCentavos: 121, environment: "homologacion" });
     const base = new ArcaGatewayFake(undefined, now);
-    const consult = vi.spyOn(base, "consultInvoice");
+    const consult = vi.spyOn(base, "consultInvoice").mockResolvedValue({ cbteNro: 1, cae: "70000000000001", caeFchVto: "2026-11-08" });
     const result = await verifyComprobante({ db: handle.db, gateway: base, now, uncertainGraceMs: 0, env: { ARCA_ENV: "homologacion" } }, target.id, empresa);
-    expect(result.estado).toBe("rechazado");
+    expect(result.estado).toBe("aprobado");
     expect(consult).toHaveBeenCalledTimes(1);
     expect((await handle.db.select().from(emissionSeriesClaims))[0]?.uncertain).toBe(true);
     expect((await handle.db.select().from(issuedInvoices))[0]?.cae).toBeNull();
@@ -273,7 +275,7 @@ describe("comprobante emission service", () => {
     expect(next).toMatchObject({ estado: "aprobado", cbteNro: 1 });
   });
 
-  it("marks a timeout uncertain, then reconciles an absent orphan before the next reservation", async () => {
+  it("blocks reuse after a timeout and a negative lookup, even after the grace period", async () => {
     const empresa = await company();
     const base = new ArcaGatewayFake(undefined, now);
     const timedOut = {
@@ -284,11 +286,13 @@ describe("comprobante emission service", () => {
     };
     const uncertain = await emitComprobante({ db: handle.db, gateway: timedOut, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now }, input(empresa, "timeout"));
     expect(uncertain).toMatchObject({ estado: "incierto", cbteNro: 1, errores: expect.stringContaining(EMISSION_UNCERTAIN_REASON) });
-    const next = await emitComprobante({ db: handle.db, gateway: base, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 }, input(empresa, "next"));
-    expect(next.cbteNro).toBe(1);
+    const issue = vi.spyOn(base, "issueInvoice");
+    await expect(emitComprobante({ db: handle.db, gateway: base, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 }, input(empresa, "next"))).rejects.toThrow(RECONCILIATION_NOT_FOUND_REASON);
+    expect(issue).not.toHaveBeenCalled();
     const [orphan] = await handle.db.select().from(comprobantes);
     expect(emissionDiagnostic(orphan!.errores)).toEqual({ phase: "reconciliation", cause: RECONCILIATION_NOT_FOUND_REASON });
-    expect(orphan!.resultado).toBe("N");
+    expect(orphan).toMatchObject({ estado: "incierto", resultado: null, cbteNro: 1 });
+    expect((await handle.db.select().from(emissionSeriesClaims))[0]).toMatchObject({ uncertain: true, owner: null });
   });
 
   it("reconciles a timeout when ARCA did authorize the reserved number", async () => {
@@ -336,6 +340,46 @@ describe("comprobante emission service", () => {
     expect(calls).toBe(2);
   });
 
+  it.each(["602", "network"])("continues recovery across independent production series after %s", async failure => {
+    const empresa = await company();
+    const gateway = new ArcaGatewayFake(undefined, now);
+    const issue = vi.spyOn(gateway, "issueInvoice");
+    const consult = vi.spyOn(gateway, "consultInvoice").mockImplementation(async request => {
+      if (request.ptoVta === 1 && request.cbteNro === 2) {
+        if (failure === "network") throw new Error("connection lost");
+        return null;
+      }
+      return { cbteNro: 1, cae: "70000000000001", caeFchVto: "2026-11-08" };
+    });
+    const db = handle.db;
+    const ids: string[] = [];
+    for (const ptoVta of [1, 2, 3]) {
+      const key = seriesKey("production", "20123456786", ptoVta, 1);
+      await acquireSeriesClaim(db, key, "crashed", now().getTime() - 600_000);
+      if (ptoVta === 3) continue; // crash before any reservation
+      const row = await insertDraft(empresa, "sweep-" + ptoVta, {
+        ambiente: "produccion", estado: "pendiente", cbteNro: 1, ptoVta,
+        createdAt: new Date(now().getTime() + ptoVta),
+      });
+      ids.push(row.id);
+    }
+    const blocked = await insertDraft(empresa, "sweep-second", {
+      ambiente: "produccion", estado: "incierto", cbteNro: 2, ptoVta: 1, createdAt: new Date(now().getTime() + 3),
+    });
+    const deps = { db, gateway, now, env: { ARCA_ENV: "production", EMISSIONS_ENABLED: "false" } };
+    expect(await recoverCanonicalSeries(deps)).toEqual([
+      { invoiceId: ids[0], outcome: "already_emitted" },
+      { invoiceId: blocked.id, outcome: "failed_transient" },
+      { invoiceId: ids[1], outcome: "already_emitted" },
+    ]);
+    expect(consult.mock.calls.map(([r]) => [r.ptoVta, r.cbteNro])).toEqual([[1, 1], [1, 2], [2, 1]]);
+    const claims = await db.select().from(emissionSeriesClaims).orderBy(emissionSeriesClaims.seriesKey);
+    expect(claims.map(c => [c.owner, c.uncertain])).toEqual([[null, true], [null, false], [null, false]]);
+    expect(await db.select({ estado: comprobantes.estado }).from(comprobantes).orderBy(comprobantes.ptoVta, comprobantes.cbteNro))
+      .toEqual([{ estado: "aprobado" }, { estado: "incierto" }, { estado: "aprobado" }]);
+    expect(issue).not.toHaveBeenCalled();
+  });
+
   it("serializes orphan reconciliation with a concurrent emission claim", async () => {
     const empresa = await company();
     await insertDraft(empresa, "reconcile-race", { estado: "incierto", cbteNro: 1 });
@@ -363,14 +407,15 @@ describe("comprobante emission service", () => {
       key, environment: "homologacion", emisorCuit: "20123456786", ptoVta: 1, cbteTipo: 1,
     });
     await started;
-    const emission = emitComprobante({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now, uncertainGraceMs: 0 }, input(empresa, "after-reconcile-race"));
+    const emission = emitComprobante({ db: handle.db, gateway, environment: "homologacion", env: { EMISSIONS_ENABLED: "true", ARCA_ENV: "homologacion" }, now }, input(empresa, "after-reconcile-race"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     releaseConsult();
-    await recovery;
-    await expect(emission).resolves.toMatchObject({ estado: "aprobado", cbteNro: 1 });
+    await expect(recovery).rejects.toThrow(RECONCILIATION_NOT_FOUND_REASON);
+    await expect(emission).rejects.toThrow(SERIES_BLOCKED_MESSAGE);
     expect(consultCalls).toBe(1);
     const [orphan] = await handle.db.select().from(comprobantes).where(eq(comprobantes.idempotencyKey, "reconcile-race"));
-    expect(orphan).toMatchObject({ estado: "rechazado", resultado: "N" });
+    expect(orphan).toMatchObject({ estado: "incierto", resultado: null, cbteNro: 1 });
+    expect(await handle.db.select().from(comprobantes)).toHaveLength(1);
   });
 
   it("releases the number and records a local failure before ARCA is called", async () => {
@@ -525,8 +570,8 @@ describe("comprobante emission service", () => {
 
   it("commits earlier orphan outcomes when a later reconciliation consult fails", async () => {
     const empresa = await company();
-    await insertDraft(empresa, "orphan-approved", { estado: "incierto", cbteNro: 1 });
     await insertDraft(empresa, "orphan-fails", { estado: "incierto", cbteNro: 2 });
+    await insertDraft(empresa, "orphan-approved", { estado: "incierto", cbteNro: 1 });
     const gateway = {
       getIvaCondition: async () => "ri" as const,
       ultimoAutorizado: async () => 2,

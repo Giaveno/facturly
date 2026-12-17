@@ -215,9 +215,15 @@ it.each(["canonical", "single"])("recovers %s production reservations read-only 
   issue.mockClear();
   const consult = vi.spyOn(deps.gateway, "consultInvoice");
   const recovery = { ...deps, now: () => new Date("2099-01-01T00:00:00Z"), uncertainGraceMs: 0, env: { ARCA_ENV: "production", EMISSIONS_ENABLED: "false" } };
-  if (mode === "canonical") expect(await recoverCanonicalSeries(recovery)).toEqual([{ invoiceId: reserved.id, outcome: "failed_permanent" }]);
-  else expect(await verifyComprobante(recovery, reserved.id, deps.clientId)).toMatchObject({ id: reserved.id, estado: "rechazado", emitted: false });
+  if (mode === "canonical") expect(await recoverCanonicalSeries(recovery)).toEqual([{ invoiceId: reserved.id, outcome: "failed_transient" }]);
+  else await expect(verifyComprobante(recovery, reserved.id, deps.clientId)).rejects.toThrow("La serie sigue bloqueada");
   expect(consult).toHaveBeenCalledTimes(1);
   expect(issue).not.toHaveBeenCalled();
-  expect((await deps.db.select().from(comprobantes))[0]).toMatchObject({ id: reserved.id, cbteNro: 1, estado: "rechazado", resultado: "N" });
+  expect((await deps.db.select().from(comprobantes))[0]).toMatchObject({ id: reserved.id, cbteNro: 1, estado: "incierto", resultado: null });
+  expect((await deps.db.select().from(emissionSeriesClaims))[0]).toMatchObject({ owner: null, uncertain: true });
+  consult.mockResolvedValueOnce({ cbteNro: 1, cae: "70000000000001", caeFchVto: "2026-11-08" });
+  const later = { ...recovery, now: () => new Date("2099-01-01T00:15:00Z") };
+  expect(await verifyComprobante(later, reserved.id, deps.clientId)).toMatchObject({ estado: "aprobado", emitted: false });
+  expect((await deps.db.select().from(emissionSeriesClaims))[0]).toMatchObject({ owner: null, uncertain: false });
+  expect(issue).not.toHaveBeenCalled();
 });

@@ -1,6 +1,6 @@
 import { isVerifiedCandidate } from "./batch-admission";
 import { selectedBatchBinding } from "./batch-pilot-config";
-import { and, eq, isNotNull, lte } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lte } from "drizzle-orm";
 import { issuedInvoices, comprobantes, emissionSeriesClaims } from "@/lib/db/schema";
 import { loadInvoiceContext } from "@/lib/review/workflow";
 import { assertRowEmittable } from "@/domain/emission";
@@ -8,7 +8,7 @@ import { createApprovalSnapshot, matchesApprovalSnapshot } from "@/domain/approv
 import { buildReviewFiscalData } from "@/domain/review-fiscal-data";
 import type { ComprobanteItem } from "@/domain/comprobantes";
 import { assertEmissionConfiguration } from "@/adapters/arca/emissions";
-import { emitComprobante, recoverSeriesClaim, type ComprobanteEmissionDeps, type ComprobanteEmissionInput } from "./comprobante-emission-service";
+import { ComprobanteEmissionError, emitComprobante, recoverSeriesClaim, type ComprobanteEmissionDeps, type ComprobanteEmissionInput, type SeriesRecoveryInput } from "./comprobante-emission-service";
 import { seriesKey } from "./series-claim";
 import { resolveEmissionEnvironment, assertGatewayEnvironment } from "./environment";
 import { admitReviewedPilotInput, assertSelectedPilotInvoice, PILOT_SCOPE_MESSAGE } from "./production-pilot";
@@ -94,25 +94,51 @@ export async function recoverCanonicalSeries(deps: ComprobanteEmissionDeps) {
   const environment = resolveEmissionEnvironment(deps.env ?? process.env, deps.environment);
   assertGatewayEnvironment(deps.gateway, environment);
   const storedEnvironment = environment === "production" ? "produccion" : environment;
-  const rows = await deps.db.select().from(comprobantes).where(eq(comprobantes.ambiente, storedEnvironment));
-  const seen = new Set<string>();
-  const recovered: import("./emission-service").EmissionBatchResult[] = [];
+  const rows = await deps.db.select({
+    id: comprobantes.id, emisorCuit: comprobantes.emisorCuit, ptoVta: comprobantes.ptoVta, cbteTipo: comprobantes.cbteTipo,
+  }).from(comprobantes).where(and(
+    eq(comprobantes.ambiente, storedEnvironment), inArray(comprobantes.estado, ["pendiente", "incierto"]),
+  )).orderBy(comprobantes.createdAt, comprobantes.id);
+  const series = new Map<string, { input: SeriesRecoveryInput; ids: string[] }>();
   for (const row of rows) {
-    if (row.estado !== "pendiente" && row.estado !== "incierto") continue;
-    const key = seriesKey(environment, row.emisorCuit, row.ptoVta, row.cbteTipo);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    await recoverSeriesClaim(deps, { key, environment: storedEnvironment, emisorCuit: row.emisorCuit, ptoVta: row.ptoVta, cbteTipo: row.cbteTipo });
-    const [resolved] = await deps.db.select().from(comprobantes).where(eq(comprobantes.id, row.id));
-    recovered.push({ invoiceId: row.id, outcome: resolved?.estado === "aprobado" ? "already_emitted" : resolved?.estado === "rechazado" ? "failed_permanent" : "failed_transient" });
+    const { emisorCuit, ptoVta, cbteTipo } = row;
+    const key = seriesKey(environment, emisorCuit, ptoVta, cbteTipo);
+    const group = series.get(key);
+    if (group) group.ids.push(row.id);
+    else series.set(key, { input: { key, environment: storedEnvironment, emisorCuit, ptoVta, cbteTipo }, ids: [row.id] });
   }
+  const recovered: import("./emission-service").EmissionBatchResult[] = [];
+  const failures = new Set<string>();
+  async function recover(input: SeriesRecoveryInput, ids: string[] = []) {
+    try {
+      await recoverSeriesClaim(deps, input);
+    } catch (error) {
+      // A blocked series must not starve unrelated issuers. Surface unexpected
+      // failures to the scheduler only after all other series have had a turn.
+      if (!ids.length || !(error instanceof ComprobanteEmissionError)) failures.add(input.key);
+    }
+    if (!ids.length) return;
+    // Earlier rows may have been confirmed before the next lookup failed.
+    try {
+      const states = await deps.db.select({ id: comprobantes.id, estado: comprobantes.estado })
+        .from(comprobantes).where(inArray(comprobantes.id, ids));
+      const byId = new Map(states.map(row => [row.id, row.estado]));
+      for (const invoiceId of ids) {
+        const state = byId.get(invoiceId);
+        recovered.push({ invoiceId, outcome: state === "aprobado" ? "already_emitted" : state === "rechazado" ? "failed_permanent" : "failed_transient" });
+      }
+    } catch {
+      failures.add(input.key);
+    }
+  }
+  for (const { input, ids } of series.values()) await recover(input, ids);
   // A worker can stop after taking the series but before inserting any
   // canonical reservation. There is no row to drive the usual sweep in that
   // case. Recover the expired owner via the same read-only CAS path.
   const expired = await deps.db.select({ key: emissionSeriesClaims.seriesKey }).from(emissionSeriesClaims)
     .where(and(isNotNull(emissionSeriesClaims.owner), lte(emissionSeriesClaims.leaseExpiresAtMs, (deps.now ?? (() => new Date()))().getTime())));
   for (const { key } of expired) {
-    if (seen.has(key)) continue;
+    if (series.has(key)) continue;
     let tuple: unknown;
     try { tuple = JSON.parse(key); } catch { continue; }
     if (!Array.isArray(tuple) || tuple.length !== 4) continue;
@@ -120,8 +146,9 @@ export async function recoverCanonicalSeries(deps: ComprobanteEmissionDeps) {
     if (env !== environment || typeof cuit !== "string" || !/^\d{11}$/.test(cuit) ||
       typeof pos !== "number" || !Number.isInteger(pos) || pos < 1 ||
       typeof type !== "number" || !Number.isInteger(type) || type < 1) continue;
-    await recoverSeriesClaim(deps, { key, environment: storedEnvironment, emisorCuit: cuit, ptoVta: pos, cbteTipo: type });
+    await recover({ key, environment: storedEnvironment, emisorCuit: cuit, ptoVta: pos, cbteTipo: type });
   }
+  if (failures.size) throw new Error(`No se pudo completar la recuperación de ${failures.size} series.`);
   return recovered;
 }
 

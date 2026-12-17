@@ -18,7 +18,7 @@ import { arcaTimeouts } from "@/adapters/arca/timeouts";
 import { creditNoteTypeFor, debitNoteTypeFor, isDebitNoteCbteTipo, isCreditNoteCbteTipo, type InvoiceCbteTipo, type CbteTipo } from "@/domain/policy";
 type SeriesClaim = typeof emissionSeriesClaims.$inferSelect;
 
-export const RECONCILIATION_NOT_FOUND_REASON = "ARCA no encontró el comprobante reservado; no se reemitirá automáticamente.";
+export const RECONCILIATION_NOT_FOUND_REASON = "ARCA no encontró el comprobante reservado. La serie sigue bloqueada hasta confirmar el resultado. No vuelvas a emitir.";
 export const RECONCILIATION_MISMATCH_REASON = "ARCA devolvió un comprobante con datos incompatibles; la serie sigue bloqueada y requiere verificación manual.";
 export const RECONCILIATION_UNCERTAIN_REASON = "No se pudo confirmar el comprobante reservado en ARCA; requiere verificación manual.";
 export const EMISSION_UNCERTAIN_REASON = "El resultado de ARCA es incierto después de reservar el número; requiere verificación manual.";
@@ -248,7 +248,7 @@ async function readOrphans(db: Db, key: string, environment: ComprobanteAmbiente
   return withSeriesLock(db, key, async (tx) => tx.select().from(comprobantes).where(and(
     eq(comprobantes.ambiente, environment), eq(comprobantes.emisorCuit, emisorCuit), eq(comprobantes.ptoVta, ptoVta),
     eq(comprobantes.cbteTipo, cbteTipo), inArray(comprobantes.estado, ["pendiente", "incierto"]),
-  )));
+  )).orderBy(comprobantes.cbteNro, comprobantes.id));
 }
 async function updateOrphan(db: Db, key: string, id: string, patch: Partial<typeof comprobantes.$inferInsert>): Promise<void> {
   await withSeriesLock(db, key, async (tx) => {
@@ -266,8 +266,12 @@ async function reconcileOrphans(db: Db, deps: ComprobanteEmissionDeps, key: stri
     }
     try {
       const result = await deps.gateway.consultInvoice(comprobanteToFecaReq(row, await associationForRow(db, row)));
-      if (!result) await updateOrphan(db, key, row.id, { estado: "rechazado", resultado: "N", errores: phaseFailure(RECONCILIATION_NOT_FOUND_REASON, "reconciliation") });
-      else if (!isMatchingResult(row, result)) {
+      // A 602 lookup is not a rejection. Keep the reservation and fail the claim closed.
+      if (!result) {
+        await updateOrphan(db, key, row.id, { estado: "incierto", errores: phaseFailure(RECONCILIATION_NOT_FOUND_REASON, "reconciliation") });
+        throw new ComprobanteEmissionError(RECONCILIATION_NOT_FOUND_REASON);
+      }
+      if (!isMatchingResult(row, result)) {
         await updateOrphan(db, key, row.id, { estado: "incierto", errores: phaseFailure(RECONCILIATION_MISMATCH_REASON, "reconciliation") });
         throw new ComprobanteEmissionError(RECONCILIATION_MISMATCH_REASON);
       }
@@ -276,7 +280,7 @@ async function reconcileOrphans(db: Db, deps: ComprobanteEmissionDeps, key: stri
         throw new ComprobanteEmissionError(RECONCILIATION_UNCERTAIN_REASON);
       } else await updateOrphan(db, key, row.id, { estado: "aprobado", cae: result.cae, caeVto: result.caeFchVto, resultado: "A", errores: null });
     } catch (error) {
-      if (error instanceof ComprobanteEmissionError && [RECONCILIATION_UNCERTAIN_REASON, RECONCILIATION_MISMATCH_REASON].includes(error.message)) throw error;
+      if (error instanceof ComprobanteEmissionError && [RECONCILIATION_UNCERTAIN_REASON, RECONCILIATION_MISMATCH_REASON, RECONCILIATION_NOT_FOUND_REASON].includes(error.message)) throw error;
       const reason = `${RECONCILIATION_UNCERTAIN_REASON} Causa: ${emissionFailureCause(error)}`;
       await updateOrphan(db, key, row.id, { estado: "incierto", errores: phaseFailure(reason, "reconciliation") });
       throw new ComprobanteEmissionError(reason);

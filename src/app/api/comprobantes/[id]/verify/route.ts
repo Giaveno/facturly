@@ -6,6 +6,7 @@ import { requireAccountantSession, isUnauthorizedError } from "@/lib/auth/sessio
 import { assertSameOrigin, isForbiddenOriginError } from "@/lib/auth/origin";
 import { isUuid } from "@/lib/upload/guard";
 import { buildArcaGateway } from "@/lib/emission/gateway";
+import { resolveArcaEnvironment } from "@/lib/emission/environment";
 import { verifyComprobante, ComprobanteEmissionError } from "@/lib/emission/comprobante-emission-service";
 
 export const maxDuration = 600;
@@ -17,9 +18,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const empresaId = req.headers.get("x-empresa-id");
     if (!isUuid(id) || !empresaId || !isUuid(empresaId)) return NextResponse.json({ error: "El comprobante y la empresa deben tener identificadores válidos." }, { status: 400 });
     const db = getDb();
-    const [row] = await db.select({ id: comprobantes.id }).from(comprobantes).where(and(eq(comprobantes.id, id), eq(comprobantes.empresaId, empresaId), eq(comprobantes.ambiente, "homologacion")));
+    const environment = resolveArcaEnvironment(process.env);
+    const ambiente = environment === "production" ? "produccion" : "homologacion";
+    const [row] = await db.select({ id: comprobantes.id }).from(comprobantes).where(and(eq(comprobantes.id, id), eq(comprobantes.empresaId, empresaId), eq(comprobantes.ambiente, ambiente)));
     if (!row) return NextResponse.json({ error: "No se encontró el comprobante de esta empresa." }, { status: 404 });
-    const result = await verifyComprobante({ db, gateway: buildArcaGateway(db) }, id, empresaId);
+    const result = await verifyComprobante({ db, environment, gateway: buildArcaGateway(db) }, id, empresaId);
     return NextResponse.json(result);
   } catch (error) {
     if (isUnauthorizedError(error)) return NextResponse.json({ error: "Inicie sesión para verificar el comprobante." }, { status: 401 });
